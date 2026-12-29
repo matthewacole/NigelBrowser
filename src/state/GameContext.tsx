@@ -30,8 +30,8 @@ interface GameContextValue {
 
 const GameContext = createContext<GameContextValue | null>(null);
 
-/** Short pacing delay so the computer's turn is visible without the old 6s wait. */
-const AI_TURN_DELAY_MS = 300;
+/** Artificial pacing buffer so each computer player's turn is easy to follow. */
+const AI_TURN_DELAY_MS = 5000;
 const PERSIST_DEBOUNCE_MS = 500;
 
 interface AnalysisSnapshot {
