@@ -215,7 +215,18 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
 
       newGame.moveHistory.push({
         playerIndex,
-        action: { type: 'play' as const, word: move.wordsFormed.join(', '), score: move.score },
+        action: {
+          type: 'play' as const,
+          word: move.wordsFormed.join(', '),
+          score: move.score,
+          isBingo: move.isBingo,
+          placements: move.tiles.map(pt => ({
+            row: pt.row,
+            col: pt.col,
+            letter: pt.tile.letter,
+            score: pt.tile.score,
+          })),
+        },
         scoreGained: move.score,
         turnNumber: newGame.turnNumber,
       });

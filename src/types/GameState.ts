@@ -6,8 +6,23 @@ import { TileBag } from '../engine/TileBag';
 
 export type GamePhase = 'setup' | 'playing' | 'gameOver';
 
+export interface RecordedTilePlacement {
+  row: number;
+  col: number;
+  letter: string;
+  score: number;
+}
+
 export type TurnActionRecord =
-  | { type: 'play'; word: string; score: number }
+  | {
+      type: 'play';
+      word: string;
+      score: number;
+      /** Authoritative bingo flag for new games; absent in older saved games. */
+      isBingo?: boolean;
+      /** Tiles placed by this move, used to reconstruct boards for report replay. */
+      placements?: RecordedTilePlacement[];
+    }
   | { type: 'exchange'; tileCount: number }
   | { type: 'pass' };
 
