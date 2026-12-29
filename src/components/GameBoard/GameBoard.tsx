@@ -13,6 +13,10 @@ import { ExchangePanel } from '../Exchange/ExchangePanel';
 import { BingoConfetti } from '../Confetti/BingoConfetti';
 import { TileBagView } from '../TileBag/TileBag';
 import { Settings } from '../Settings/Settings';
+import { AnalyzerPanel } from '../Analyzer/AnalyzerPanel';
+import { WinProbabilityBar } from '../WinProbability/WinProbabilityBar';
+import { GRADE_LABELS } from '../../ai/moveGrading';
+import type { SolverCandidate } from '../../types/AI';
 import { debugLogger } from '../../utils/DebugLogger';
 
 interface GameBoardProps {
@@ -32,6 +36,9 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const [bingoScore, setBingoScore] = useState(0);
   const [placedTileIds, setPlacedTileIds] = useState<string[]>([]);
   const [aiStaggerMap, setAiStaggerMap] = useState<Map<string, number>>(new Map());
+  const [showAnalyzer, setShowAnalyzer] = useState(false);
+  const [previewCandidate, setPreviewCandidate] = useState<SolverCandidate | null>(null);
+  const [dismissedFeedbackIndex, setDismissedFeedbackIndex] = useState<number | null>(null);
   const boardGridRef = useRef<BoardGridHandle>(null);
 
   const currentPlayer = state.game.players[state.game.currentPlayerIndex];
@@ -94,7 +101,19 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   // Clear any armed rack selection when the turn/game state moves on.
   useEffect(() => {
     setSelectedTileId(null);
+    setShowAnalyzer(false);
+    setPreviewCandidate(null);
   }, [state.game.currentPlayerIndex, state.game.moveHistory.length, state.game.phase]);
+
+  const currentFeedback = state.ui.lastMoveFeedback
+    && state.ui.lastMoveFeedback.moveIndex === state.game.moveHistory.length - 1
+    && dismissedFeedbackIndex !== state.ui.lastMoveFeedback.moveIndex
+    ? state.ui.lastMoveFeedback
+    : null;
+
+  const feedbackSeverity = currentFeedback
+    ? (['inaccuracy', 'mistake', 'blunder'].includes(currentFeedback.grade) ? 'warning' : 'good')
+    : null;
 
   const handleShuffle = useCallback(() => {
     dispatch({ type: 'SHUFFLE_RACK' });
@@ -106,7 +125,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showExchange || showTileBag || showSettings) return;
+      if (showExchange || showTileBag || showSettings || showAnalyzer) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       // Keep keyboard activation of move-log word definitions and modal
@@ -137,7 +156,39 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showExchange, showTileBag, showSettings, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
+  }, [showExchange, showTileBag, showSettings, showAnalyzer, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
+
+  const openAnalyzer = useCallback(() => {
+    if (isAIThinking) return;
+    setShowAnalyzer(true);
+  }, [isAIThinking]);
+
+  const closeAnalyzer = useCallback(() => {
+    setShowAnalyzer(false);
+    setPreviewCandidate(null);
+  }, []);
+
+  const feedbackBanner = currentFeedback ? (
+    <div className={`move-feedback grade-${currentFeedback.grade} ${feedbackSeverity}`} role="status">
+      <span>
+        <strong>{GRADE_LABELS[currentFeedback.grade]}</strong>
+        {feedbackSeverity === 'warning' && currentFeedback.bestWord
+          ? ` — best was ${currentFeedback.bestWord} (${currentFeedback.bestScore} pts); you played ${currentFeedback.playedWord} (+${currentFeedback.playedScore} pts)`
+          : ` — ${currentFeedback.playedWord} (+${currentFeedback.playedScore} pts)`}
+        {feedbackSeverity === 'warning' && currentFeedback.winLoss > 0.005
+          ? ` · ~${Math.round(currentFeedback.winLoss * 100)}% win chance lost`
+          : ''}
+      </span>
+      <button
+        type="button"
+        className="move-feedback-close"
+        aria-label="Dismiss move feedback"
+        onClick={() => setDismissedFeedbackIndex(currentFeedback.moveIndex)}
+      >
+        ×
+      </button>
+    </div>
+  ) : null;
 
   if (state.game.phase !== 'playing') {
     return null;
@@ -156,9 +207,12 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
           bagCount={state.game.bag.count}
         />
 
+        <WinProbabilityBar game={state.game} compact />
+
         {state.ui.errorMessage && (
           <div className="error-banner">{state.ui.errorMessage}</div>
         )}
+        {feedbackBanner}
 
         <div className="board-container-mobile">
           <BoardGrid
@@ -175,6 +229,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             touchMode={isTouchDevice || isMobile}
             selectedTileId={selectedTileId}
             onSelectRackTile={handleSelectRackTile}
+            hintCandidate={previewCandidate}
           />
         </div>
 
@@ -200,6 +255,13 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             )}
 
             <div className="action-buttons action-buttons-mobile">
+              <button
+                className="btn btn-secondary"
+                disabled={isAIThinking}
+                onClick={openAnalyzer}
+              >
+                Analyzer
+              </button>
               <button
                 className="btn btn-secondary"
                 disabled={state.game.bag.count === 0 || isAIThinking}
@@ -245,6 +307,16 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
           <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
         )}
 
+        {showAnalyzer && (
+          <AnalyzerPanel
+            board={state.game.board}
+            rack={currentPlayer?.rack ?? []}
+            bagCount={state.game.bag.count}
+            onClose={closeAnalyzer}
+            onPreview={setPreviewCandidate}
+          />
+        )}
+
         {animateBingo && <BingoConfetti score={bingoScore} onDone={() => setAnimateBingo(false)} />}
       </div>
     );
@@ -260,6 +332,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             currentPlayerIndex={state.game.currentPlayerIndex}
             turnNumber={state.game.turnNumber}
           />
+          <WinProbabilityBar game={state.game} />
           <MoveLog moveHistory={state.game.moveHistory} players={state.game.players} />
           <div className="sidebar-actions">
             <button className="btn btn-ghost sidebar-settings-btn" onClick={() => setShowSettings(true)}>
@@ -272,6 +345,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
           {state.ui.errorMessage && (
             <div className="error-banner">{state.ui.errorMessage}</div>
           )}
+          {feedbackBanner}
 
           <div className="board-container">
             <BoardGrid
@@ -288,6 +362,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
               touchMode={isTouchDevice}
               selectedTileId={selectedTileId}
               onSelectRackTile={handleSelectRackTile}
+              hintCandidate={previewCandidate}
             />
           </div>
 
@@ -313,6 +388,13 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
               )}
 
               <div className="action-buttons">
+                <button
+                  className="btn btn-secondary"
+                  disabled={isAIThinking}
+                  onClick={openAnalyzer}
+                >
+                  Analyzer
+                </button>
                 <button
                   className="btn btn-secondary"
                   disabled={state.game.bag.count === 0 || isAIThinking}
@@ -365,6 +447,16 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
       {showSettings && (
         <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
+      )}
+
+      {showAnalyzer && (
+        <AnalyzerPanel
+          board={state.game.board}
+          rack={currentPlayer?.rack ?? []}
+          bagCount={state.game.bag.count}
+          onClose={closeAnalyzer}
+          onPreview={setPreviewCandidate}
+        />
       )}
 
       {animateBingo && <BingoConfetti score={bingoScore} onDone={() => setAnimateBingo(false)} />}

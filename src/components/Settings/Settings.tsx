@@ -67,6 +67,15 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
               onChange={e => updateSettings({ soundEnabled: e.target.checked })}
             />
           </label>
+
+          <label className="setting-row">
+            <span>Move Feedback</span>
+            <input
+              type="checkbox"
+              checked={settings.moveFeedbackEnabled}
+              onChange={e => updateSettings({ moveFeedbackEnabled: e.target.checked })}
+            />
+          </label>
         </div>
 
         <div className="settings-version">{APP_VERSION}</div>

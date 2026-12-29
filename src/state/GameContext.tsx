@@ -9,8 +9,12 @@ import { debugLogger } from '../utils/DebugLogger';
 import { soundManager } from '../audio/SoundManager';
 import { useSettings } from './SettingsContext';
 import { decideAITurn } from '../ai/AITurn';
+import { rankCandidates } from '../ai/AIPolicy';
 import { boardToRows } from '../utils/boardRows';
 import { createRng, hashString } from '../utils/random';
+import { leaveValueForCandidate } from '../ai/leave';
+import { evaluateMoveQuality } from '../ai/moveGrading';
+import { TOTAL_TILES } from '../types/Constants';
 
 interface GameContextValue {
   state: AppState;
@@ -163,8 +167,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
     const expectedMoveIndex = moveHistoryLength;
     const requestId = `ai:${gameId}:${expectedMoveIndex}`;
     let cancelled = false;
+    const startedAt = Date.now();
 
-    const timer = setTimeout(async () => {
+    // Begin searching immediately while keeping the 5-second buffer as a
+    // minimum turn duration: thinking overlaps the pause instead of adding to it.
+    (async () => {
       try {
         const rows = boardToRows(snapshot.game.board);
         const rackLetters = player.rack.map(t => t.letter);
@@ -172,6 +179,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
         debugLogger.log(turnNumber, player.name, 'AI', `Requesting AI move for ${player.name} (${player.difficulty})`);
 
+        const isTwoPlayerExpert = snapshot.game.players.length === 2 && player.difficulty === 'expert';
         const result = await decideAITurn({
           board: snapshot.game.board,
           rack: player.rack,
@@ -179,8 +187,48 @@ export function GameProvider({ children }: { children: ReactNode }) {
           bagCount: snapshot.game.bag.count,
           rng,
           solve: () => solverManager.solveRows(rows, rackLetters, { requestId }),
+          simulate: isTwoPlayerExpert
+            ? async (candidates) => {
+                const opponent = snapshot.game.players.find((_entry, index) => index !== expectedPlayerIndex);
+                if (!opponent) return undefined;
+                const ranked = rankCandidates(candidates, rackLetters, snapshot.game.bag.count)
+                  .slice(0, 8)
+                  .filter(row => !!row.candidate.enginePlay);
+                const plays = ranked
+                  .map(row => row.candidate.enginePlay!)
+                  .filter(Boolean);
+                if (plays.length < 2) return undefined;
+                const playKey = (play: { down: boolean; lane: number; idx: number; word: number[]; score: number }) =>
+                  `${play.down ? 1 : 0}:${play.lane}:${play.idx}:${play.word.join(',')}:${play.score}`;
+                const candidateByKey = new Map<string, typeof ranked[number]['candidate']>();
+                for (const row of ranked) {
+                  if (row.candidate.enginePlay) candidateByKey.set(playKey(row.candidate.enginePlay), row.candidate);
+                }
+                const simResults = await solverManager.simulateTurn(rows, rackLetters, plays, {
+                  scores: [player.score, opponent.score],
+                  zeroTurns: snapshot.game.scorelessTurns,
+                  passTurns: 0,
+                  seed: Math.floor(rng() * 0xffffffff) >>> 0,
+                  plies: 2,
+                  maxMs: 700,
+                  iterations: 60,
+                  requestId: `${requestId}:sim`,
+                });
+                if (simResults.length === 0) return undefined;
+                const best = simResults.reduce((leader, item) => {
+                  if (item.win > leader.win + 1e-6) return item;
+                  if (Math.abs(item.win - leader.win) <= 1e-6 && item.equity > leader.equity) return item;
+                  return leader;
+                });
+                return candidateByKey.get(playKey(best.play));
+              }
+            : undefined,
         });
 
+        const remainingDelay = AI_TURN_DELAY_MS - (Date.now() - startedAt);
+        if (remainingDelay > 0) {
+          await new Promise(resolve => setTimeout(resolve, remainingDelay));
+        }
         if (cancelled) return;
 
         const latest = stateRef.current.game;
@@ -235,11 +283,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
         debugLogger.error(current.turnNumber, latestPlayer?.name ?? '?', `AI move error: ${msg}`);
         dispatch({ type: 'SET_ERROR', message: `AI error: ${msg}` });
       }
-    }, AI_TURN_DELAY_MS);
+    })();
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
       solverManager.cancel(requestId);
     };
   }, [gameId, gamePhase, currentPlayerIndex, moveHistoryLength, turnNumber]);
@@ -248,23 +295,72 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // cache returns the already-computed candidates without another search.
   useEffect(() => {
     if (moveHistoryLength === 0) return;
-    const history = stateRef.current.game.moveHistory;
+    const game = stateRef.current.game;
+    const history = game.moveHistory;
     const moveIndex = moveHistoryLength - 1;
     const lastMove = history[moveIndex];
     if (!lastMove || lastMove.action.type !== 'play') return;
+    const playedAction = lastMove.action;
 
     const snapshot = pendingAnalysisRef.current;
     if (!snapshot || snapshot.moveIndex !== moveIndex) return;
     pendingAnalysisRef.current = null;
 
-    const expectedGameId = stateRef.current.game.gameId;
+    const expectedGameId = game.gameId;
     let cancelled = false;
     solverManager.solveRows(snapshot.rows, snapshot.rackLetters).then(candidates => {
       if (cancelled || stateRef.current.game.gameId !== expectedGameId) return;
+      const currentGame = stateRef.current.game;
+      const bagCount = currentGame.bag.count;
       const moves = candidates
-        .map(candidate => ({ word: candidate.word, score: candidate.score }))
+        .map(candidate => {
+          const leave = leaveValueForCandidate(snapshot.rackLetters, candidate, bagCount);
+          return {
+            word: candidate.word,
+            score: candidate.score,
+            equity: candidate.equity,
+            leave: leave.leave,
+            leaveValue: leave.leaveValue,
+            tiles: candidate.placements.length,
+          };
+        })
         .sort((a, b) => a.score - b.score);
       dispatch({ type: 'SET_ANALYSIS', moveIndex, moves });
+
+      const mover = currentGame.players[lastMove.playerIndex];
+      if (!mover || mover.type !== 'human' || moves.length === 0) return;
+
+      const opponentScores = currentGame.players
+        .filter((_player, idx) => idx !== lastMove.playerIndex)
+        .map(player => player.score);
+      const bestOpponentScore = opponentScores.length > 0 ? Math.max(...opponentScores) : 0;
+      const spreadBefore = (mover.score - lastMove.scoreGained) - bestOpponentScore;
+
+      let placed = 0;
+      for (const row of currentGame.board) {
+        for (const square of row) {
+          if (square.tile) placed += 1;
+        }
+      }
+      const unseen = Math.max(0, TOTAL_TILES - placed - 7);
+      const quality = evaluateMoveQuality(lastMove.scoreGained, moves, spreadBefore, unseen);
+
+      if (settingsRef.current.moveFeedbackEnabled) {
+        dispatch({
+          type: 'SET_MOVE_FEEDBACK',
+          feedback: {
+            moveIndex,
+            playerIndex: lastMove.playerIndex,
+            grade: quality.grade,
+            winLoss: quality.winLoss,
+            bestWord: quality.bestWord,
+            bestScore: quality.bestScore,
+            playedWord: playedAction.word,
+            playedScore: lastMove.scoreGained,
+            playedLeave: moves.find(move => move.word === playedAction.word)?.leave,
+          },
+        });
+      }
     }).catch(error => {
       console.error('[Analysis] failed:', error);
     });

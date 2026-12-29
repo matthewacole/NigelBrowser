@@ -2,6 +2,7 @@ import { useRef, useCallback, useState, useEffect, forwardRef, useImperativeHand
 import type { BoardSquare } from '../../types/BoardSquare';
 import type { Tile as TileType } from '../../types/Tile';
 import type { Move } from '../../types/Move';
+import type { HookInfo, SolverCandidate } from '../../types/AI';
 import { BOARD_SIZE } from '../../types/Constants';
 import { getBoardSquareSize } from '../../styles/board';
 import { BoardCell } from './BoardCell';
@@ -23,6 +24,10 @@ interface BoardGridProps {
   touchMode?: boolean;
   selectedTileId?: string | null;
   onSelectRackTile?: (tile: TileType | null) => void;
+  /** Analyzer preview shown as ghost tiles without staging a real move. */
+  hintCandidate?: SolverCandidate | null;
+  /** Hook squares to subtly mark on the board. */
+  hookSquares?: HookInfo[];
 }
 
 export interface BoardGridHandle {
@@ -59,6 +64,7 @@ const EMPTY_DRAG: DragState = {
 export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function BoardGrid({
   board, onCommitMove, rackTiles, onRecallTiles, readOnly, onPlacedTilesChange, aiStaggerMap,
   sidebarWidth = 0, padding = 32, touchMode, selectedTileId = null, onSelectRackTile,
+  hintCandidate = null, hookSquares,
 }, ref) {
   const responsive = useResponsive();
   const effectiveTouch = touchMode ?? responsive.isTouchDevice;
@@ -373,6 +379,17 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     hasPlacedTiles: () => placedRef.current.size > 0,
   }), [handleRackPointerDown, handlePlay, handleRecall]);
 
+  const hintMap = new Map<string, string>();
+  if (hintCandidate) {
+    for (const placement of hintCandidate.placements) {
+      hintMap.set(`${placement.row},${placement.col}`, placement.letter);
+    }
+  }
+  const hookSet = new Set<string>();
+  for (const hook of hookSquares ?? []) {
+    hookSet.add(`${hook.row},${hook.col}`);
+  }
+
   const dragTile = drag.active && !effectiveTouch ? (
     <div
       className="drag-preview tile"
@@ -437,6 +454,8 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
                 isDropTarget={drag.active && !effectiveTouch && drag.currentRow === ri && drag.currentCol === ci}
                 dropValid={!isBoardSquareOccupied(ri, ci)}
                 isTapTarget={isTapTarget}
+                hintLetter={hintMap.get(`${ri},${ci}`) ?? null}
+                isHookTarget={hookSet.has(`${ri},${ci}`) && !placed && square.tile === null}
                 onClick={() => handleCellClick(ri, ci)}
                 onPointerDown={effectiveTouch ? undefined : (e) => handleBoardPointerDown(ri, ci, e)}
               />
@@ -447,7 +466,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
 
       {dragTile}
 
-      {!readOnly && preview && (
+      {!readOnly && preview ? (
         <div className={`preview-bar ${preview.valid ? 'valid' : 'invalid'}`}>
           {preview.valid ? (
             <span>✓ {preview.words?.map(w => `${w.word} (${w.score})`).join(', ')} — {preview.score} pts</span>
@@ -455,7 +474,14 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
             <span>✗ {preview.error}</span>
           )}
         </div>
-      )}
+      ) : hintCandidate ? (
+        <div className="preview-bar hint-preview-bar">
+          <span>
+            Hint preview: {hintCandidate.word} for {hintCandidate.score} pts
+            {typeof hintCandidate.leaveValue === 'number' ? ` · leave ${hintCandidate.leave || '—'}` : ''}
+          </span>
+        </div>
+      ) : null}
 
       {!readOnly && (
         <div className="board-actions">

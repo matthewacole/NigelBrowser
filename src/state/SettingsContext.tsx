@@ -7,6 +7,7 @@ export interface Settings {
   darkMode: boolean;
   autoRecallOnInvalid: boolean;
   soundEnabled: boolean;
+  moveFeedbackEnabled: boolean;
 }
 
 const defaultSettings: Settings = {
@@ -16,6 +17,7 @@ const defaultSettings: Settings = {
   darkMode: window.matchMedia('(prefers-color-scheme: dark)').matches,
   autoRecallOnInvalid: false,
   soundEnabled: true,
+  moveFeedbackEnabled: true,
 };
 
 function loadSettings(): Settings {

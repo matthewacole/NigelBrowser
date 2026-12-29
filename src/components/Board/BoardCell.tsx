@@ -11,6 +11,8 @@ interface BoardCellProps {
   isDropTarget?: boolean;
   dropValid?: boolean;
   isTapTarget?: boolean;
+  hintLetter?: string | null;
+  isHookTarget?: boolean;
   onClick?: () => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onPointerEnter?: () => void;
@@ -44,6 +46,8 @@ export function BoardCell({
   isDropTarget,
   dropValid,
   isTapTarget,
+  hintLetter,
+  isHookTarget,
   onClick,
   onPointerDown,
   onPointerEnter,
@@ -58,6 +62,8 @@ export function BoardCell({
   if (isDropTarget) className += dropValid ? ' drop-valid' : ' drop-invalid';
   if (isTapTarget) className += ' tap-target';
   if (hasTile) className += ' occupied';
+  if (hintLetter) className += ' hint-target';
+  if (isHookTarget) className += ' hook-target';
 
   const premiumLabel = !hasTile && bonus !== 'normal' && bonusDisplayText(bonus);
   const isPremium = !hasTile && bonus !== 'normal';
@@ -104,6 +110,11 @@ export function BoardCell({
           justPlaced={tileJustPlaced}
           style={{ borderRadius: 2, boxShadow: 'none', ...tileStyle }}
         />
+      )}
+      {!hasTile && hintLetter && (
+        <div className="hint-tile" aria-hidden="true">
+          <span className="hint-tile-letter">{hintLetter}</span>
+        </div>
       )}
       {dropFlash && (
         <div className={`drop-flash ${dropFlash.success ? 'success' : 'error'}`} />

@@ -36,6 +36,25 @@ export interface RecordedMove {
 export interface AnalyzedMove {
   word: string;
   score: number;
+  equity?: number;
+  leave?: string;
+  leaveValue?: number;
+  /** Number of newly placed tiles (7 means a bingo). */
+  tiles?: number;
+}
+
+export type MoveGrade = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+
+export interface MoveFeedback {
+  moveIndex: number;
+  playerIndex: number;
+  grade: MoveGrade;
+  winLoss: number;
+  bestWord: string;
+  bestScore: number;
+  playedWord: string;
+  playedScore: number;
+  playedLeave?: string;
 }
 
 export interface GameState {

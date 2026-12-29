@@ -1,4 +1,4 @@
-import type { GameState, AnalyzedMove } from '../types/GameState';
+import type { GameState, AnalyzedMove, MoveFeedback } from '../types/GameState';
 import type { Player } from '../types/Player';
 import type { Move } from '../types/Move';
 import { TileBag } from '../engine/TileBag';
@@ -39,6 +39,7 @@ export type GameAction =
   | { type: 'CHECK_GAME_OVER' }
   | { type: 'SET_ERROR'; message: string }
   | { type: 'SET_ANALYSIS'; moveIndex: number; moves: AnalyzedMove[] }
+  | { type: 'SET_MOVE_FEEDBACK'; feedback: MoveFeedback | null }
   | { type: 'CLEAR_GAME' };
 
 export interface UIState {
@@ -55,6 +56,7 @@ export interface UIState {
   savedReportURL: string | null;
   showGameLogPrompt: boolean;
   lastPlacedTilePositions: { row: number; col: number }[];
+  lastMoveFeedback: MoveFeedback | null;
 }
 
 export const initialUIState: UIState = {
@@ -70,6 +72,7 @@ export const initialUIState: UIState = {
   savedReportURL: null,
   showGameLogPrompt: false,
   lastPlacedTilePositions: [],
+  lastMoveFeedback: null,
 };
 
 export type AppState = {
@@ -437,6 +440,13 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
           ...state.ui,
           turnAnalyses: { ...state.ui.turnAnalyses, [action.moveIndex]: action.moves },
         },
+      };
+    }
+
+    case 'SET_MOVE_FEEDBACK': {
+      return {
+        ...state,
+        ui: { ...state.ui, lastMoveFeedback: action.feedback },
       };
     }
 

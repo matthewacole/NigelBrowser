@@ -1,9 +1,10 @@
-import type { SolverCandidate } from '../types/AI';
+import type { EnginePlay, HookInfo, SolverCandidate } from '../types/AI';
 
 export interface InitRequest {
   type: 'init';
   requestId: number;
   text: string;
+  baseUrl?: string;
 }
 
 export interface SolveRequest {
@@ -11,10 +12,44 @@ export interface SolveRequest {
   requestId: number;
   rows: string[];
   rack: string[];
+  exchanges?: number;
 }
 
-export type SolverWorkerRequest = InitRequest | SolveRequest;
-export type SolverWorkerRequestInput = Omit<InitRequest, 'requestId'> | Omit<SolveRequest, 'requestId'>;
+export interface HooksRequest {
+  type: 'hooks';
+  requestId: number;
+  rows: string[];
+}
+
+export interface SimulateRequest {
+  type: 'simulate';
+  requestId: number;
+  rows: string[];
+  rack: string[];
+  plays: EnginePlay[];
+  scores: [number, number];
+  zeroTurns?: number;
+  passTurns?: number;
+  seed?: number;
+  plies?: number | null;
+  maxMs?: number;
+  iterations?: number;
+}
+
+export interface SimulateCandidateResult {
+  play: EnginePlay;
+  win: number;
+  equity: number;
+  staticEquity?: number;
+  iterations: number;
+}
+
+export type SolverWorkerRequest = InitRequest | SolveRequest | HooksRequest | SimulateRequest;
+export type SolverWorkerRequestInput =
+  | Omit<InitRequest, 'requestId'>
+  | Omit<SolveRequest, 'requestId'>
+  | Omit<HooksRequest, 'requestId'>
+  | Omit<SimulateRequest, 'requestId'>;
 
 export interface InitResponse {
   type: 'init';
@@ -32,4 +67,20 @@ export interface SolveResponse {
   error?: string;
 }
 
-export type SolverWorkerResponse = InitResponse | SolveResponse;
+export interface HooksResponse {
+  type: 'hooks';
+  requestId: number;
+  ok: boolean;
+  hooks?: HookInfo[];
+  error?: string;
+}
+
+export interface SimulateResponse {
+  type: 'simulate';
+  requestId: number;
+  ok: boolean;
+  results?: SimulateCandidateResult[];
+  error?: string;
+}
+
+export type SolverWorkerResponse = InitResponse | SolveResponse | HooksResponse | SimulateResponse;
