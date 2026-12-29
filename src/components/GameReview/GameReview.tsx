@@ -440,8 +440,8 @@ export function GameReview({ onClose }: GameReviewProps) {
                   <span>Static review</span>
                 </div>
                 <p>
-                  Multiplayer games are reviewed without win% simulation, because the bundled Wolges engine simulates
-                  only two seats. Moves are ranked by static equity (score plus tiles left on the rack).
+                  Multiplayer games are graded with static equity (score plus tiles left on the rack).
+                  Win% simulation is only available for two players.
                 </p>
               </div>
             ) : (

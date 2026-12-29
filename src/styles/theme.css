@@ -4072,3 +4072,367 @@ button,
     margin-left: auto;
   }
 }
+
+/* ========== Mobile Game Review redesign ========== */
+
+@media (max-width: 767px) {
+  .game-review {
+    padding: 10px 8px 28px;
+  }
+
+  /* Header */
+  .review-header {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .review-header-title {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .review-header-title .nigel-logo {
+    --logo-tile: 22px;
+    --logo-font: 11px;
+    --logo-score: 5px;
+    --logo-radius: 5px;
+    --logo-gap: 3px;
+    --logo-lift: 1px;
+  }
+
+  .review-header h2 {
+    font-size: 20px;
+    line-height: 1.1;
+  }
+
+  .review-sub {
+    font-size: 10.5px;
+    line-height: 1.35;
+    margin-top: 1px;
+  }
+
+  .review-header-actions {
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .review-header-actions .btn {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+
+  /* Compact player summary cards: two columns, smaller type, two key stats */
+  .review-top {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .review-summary-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .review-summary-card {
+    padding: 8px 9px 9px;
+    border-radius: 12px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+    min-width: 0;
+  }
+
+  .review-summary-head {
+    gap: 5px;
+    margin-bottom: 5px;
+  }
+
+  .review-summary-head .character-tile {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+  }
+
+  .review-summary-head .character-tile .tile-emoji {
+    font-size: 14px;
+    filter: none;
+  }
+
+  .review-summary-head .character-tile .tile-letter-mark,
+  .review-summary-head .character-tile .tile-star-mark {
+    display: none;
+  }
+
+  .review-summary-player strong {
+    font-size: 11.5px;
+    line-height: 1.2;
+  }
+
+  .review-summary-player span {
+    font-size: 7.5px;
+    letter-spacing: 0.04em;
+  }
+
+  .review-accuracy {
+    font-size: 18px;
+  }
+
+  .review-accuracy small {
+    font-size: 7px;
+    margin-top: 1px;
+    letter-spacing: 0.04em;
+  }
+
+  .review-stat-grid {
+    font-size: 9.5px;
+    line-height: 1.25;
+    gap: 2px 4px;
+    margin-bottom: 5px;
+  }
+
+  /* Keep the two headline stats on phones; hide Total / Spread rows */
+  .review-stat-grid > :nth-child(n + 5) {
+    display: none;
+  }
+
+  .review-class-chips {
+    gap: 3px;
+  }
+
+  .review-class-chip {
+    font-size: 8.5px;
+    padding: 1px 5px;
+    gap: 2px;
+  }
+
+  /* Compact graph / static note */
+  .review-graph {
+    padding: 8px 10px 6px;
+    border-radius: 12px;
+    min-height: 0;
+  }
+
+  .review-graph-head {
+    font-size: 9px;
+    letter-spacing: 0.05em;
+  }
+
+  .review-graph-value {
+    font-size: 13px;
+  }
+
+  .review-graph svg {
+    min-height: 0;
+    height: 62px;
+  }
+
+  .review-graph.review-static-note {
+    gap: 3px;
+  }
+
+  .review-graph.review-static-note p {
+    font-size: 10.5px;
+    line-height: 1.4;
+  }
+
+  /* Board pane and controls */
+  .review-main {
+    gap: 10px;
+  }
+
+  .review-board-pane {
+    padding: 9px 8px 10px;
+    border-radius: 14px;
+  }
+
+  .review-nav {
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .review-nav .btn {
+    min-width: 30px;
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+
+  .review-nav-label {
+    font-size: 11px;
+    padding: 0 2px;
+  }
+
+  .review-nav .review-best-toggle {
+    margin-left: auto;
+    font-size: 11px;
+    padding: 5px 8px;
+  }
+
+  .review-board-frame {
+    gap: 5px;
+  }
+
+  .review-overlay-caption {
+    gap: 4px;
+    max-width: 100%;
+    padding: 3px 8px;
+    border-radius: 10px;
+    font-size: 10.5px;
+    line-height: 1.35;
+    text-align: center;
+  }
+
+  .review-turn-detail {
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+
+  .review-turn-head {
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .review-turn-id {
+    gap: 6px;
+  }
+
+  .review-turn-id strong {
+    font-size: 11.5px;
+  }
+
+  .review-turn-id span {
+    font-size: 10.5px;
+  }
+
+  .review-turn-head .review-class-chip.large {
+    font-size: 10.5px;
+    padding: 3px 8px;
+  }
+
+  .review-turn-stats {
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+
+  .review-turn-stats > div {
+    padding: 4px 6px;
+    border-radius: 7px;
+  }
+
+  .review-turn-stats span {
+    font-size: 8px;
+    letter-spacing: 0.04em;
+  }
+
+  .review-turn-stats strong {
+    font-size: 10.5px;
+  }
+
+  .review-turn-note,
+  .review-turn-reason {
+    margin: 4px 0;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .review-turn-actions {
+    gap: 6px;
+    margin: 6px 0;
+  }
+
+  .review-turn-actions .btn {
+    flex: 1;
+    min-height: 36px;
+    padding: 8px;
+    font-size: 11.5px;
+  }
+
+  .review-candidates {
+    margin-top: 8px;
+  }
+
+  .review-candidates-head {
+    font-size: 8.5px;
+    padding: 0 6px 4px;
+  }
+
+  .review-candidate-row {
+    min-height: 32px;
+    gap: 4px;
+    padding: 6px;
+    font-size: 11px;
+  }
+
+  .review-candidates-note {
+    margin-top: 4px;
+    font-size: 9.5px;
+    line-height: 1.35;
+  }
+
+  /* Moves list */
+  .review-side {
+    padding: 9px 8px;
+    border-radius: 14px;
+  }
+
+  .review-side-head {
+    margin-bottom: 6px;
+  }
+
+  .review-side-head h3 {
+    font-size: 10.5px;
+  }
+
+  .review-moves {
+    max-height: 260px;
+    gap: 1px;
+  }
+
+  .review-move-row {
+    grid-template-columns: 18px 22px minmax(0, 1fr) auto auto;
+    gap: 5px;
+    padding: 5px;
+    font-size: 11px;
+  }
+
+  .review-moves .character-tile.mini {
+    width: 22px;
+    height: 22px;
+  }
+
+  .review-move-loss {
+    min-width: 38px;
+    font-size: 10px;
+  }
+
+  .review-move-row .review-class-chip {
+    font-size: 9px;
+    padding: 1px 5px;
+  }
+
+  .review-progress-card {
+    margin: 24px auto;
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .review-progress-title {
+    font-size: 15px;
+    margin-bottom: 10px;
+  }
+}
+
+@media (max-width: 767px) {
+  .review-graph svg {
+    flex: none;
+    height: 62px;
+    min-height: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .review-moves {
+    max-height: none;
+    overflow-y: visible;
+  }
+}
