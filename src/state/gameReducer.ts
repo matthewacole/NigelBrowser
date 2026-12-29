@@ -40,7 +40,7 @@ function cloneGameState(state: GameState): GameState {
 }
 
 export type GameAction =
-  | { type: 'NEW_GAME'; players: Player[]; seed?: number; quiet?: boolean }
+  | { type: 'NEW_GAME'; players: Player[]; seed?: number; quiet?: boolean; analysisEnabled?: boolean }
   | { type: 'LOAD_GAME'; state: GameState }
   | { type: 'COMMIT_MOVE'; move: Move }
   | { type: 'EXCHANGE_TILES'; tileIds: string[] }
@@ -149,9 +149,21 @@ function normalizeLoadedGame(loaded: GameState): GameState {
     ...loaded,
     players: (loaded.players ?? []).map(p => ({ ...p, rack: p.rack ?? [], consecutivePasses: p.consecutivePasses ?? 0 })),
     bag: TileBag.fromJSON([...tiles]),
-    moveHistory: loaded.moveHistory ?? [],
+    moveHistory: (loaded.moveHistory ?? []).map(move => {
+      const snapshot = move.snapshot;
+      if (!snapshot?.rows) return move;
+      // Snapshots saved before blank support encoded every board tile in
+      // lowercase (natural and blank alike). New snapshots use uppercase for
+      // natural tiles and lowercase only for assigned blanks, so a legacy
+      // all-lowercase snapshot can be safely upgraded.
+      const hasLower = snapshot.rows.some(row => /[a-z]/.test(row));
+      const hasUpper = snapshot.rows.some(row => /[A-Z]/.test(row));
+      if (!hasLower || hasUpper) return move;
+      return { ...move, snapshot: { ...snapshot, rows: snapshot.rows.map(row => row.toUpperCase()) } };
+    }),
     gameId: loaded.gameId ?? crypto.randomUUID(),
     scorelessTurns: loaded.scorelessTurns ?? 0,
+    analysisEnabled: loaded.analysisEnabled !== false,
   };
   delete (normalized as unknown as Record<string, unknown>).boardSnapshots;
   return normalized;
@@ -181,6 +193,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
           turnNumber: 1,
           gameId: crypto.randomUUID(),
           scorelessTurns: 0,
+          analysisEnabled: action.analysisEnabled !== false,
         },
         ui: { ...initialUIState },
         quiet: action.quiet ?? false,
@@ -241,6 +254,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
             col: pt.col,
             letter: pt.tile.letter,
             score: pt.tile.score,
+            ...(pt.tile.isBlank ? { isBlank: true } : {}),
           })),
           direction: move.direction,
         },

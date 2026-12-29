@@ -43,6 +43,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
   const currentPlayer = state.game.players[state.game.currentPlayerIndex];
   const isAIThinking = state.game.players[state.game.currentPlayerIndex]?.type === 'computer';
+  const analysisEnabled = state.game.analysisEnabled !== false;
 
   const visibleRack = (currentPlayer?.rack ?? []).filter(t => !placedTileIds.includes(t.id));
 
@@ -105,7 +106,8 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
     setPreviewCandidate(null);
   }, [state.game.currentPlayerIndex, state.game.moveHistory.length, state.game.phase]);
 
-  const currentFeedback = state.ui.lastMoveFeedback
+  const currentFeedback = analysisEnabled
+    && state.ui.lastMoveFeedback
     && state.ui.lastMoveFeedback.moveIndex === state.game.moveHistory.length - 1
     && dismissedFeedbackIndex !== state.ui.lastMoveFeedback.moveIndex
     ? state.ui.lastMoveFeedback
@@ -159,9 +161,9 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   }, [showExchange, showTileBag, showSettings, showAnalyzer, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
 
   const openAnalyzer = useCallback(() => {
-    if (isAIThinking) return;
+    if (isAIThinking || !analysisEnabled) return;
     setShowAnalyzer(true);
-  }, [isAIThinking]);
+  }, [isAIThinking, analysisEnabled]);
 
   const closeAnalyzer = useCallback(() => {
     setShowAnalyzer(false);
@@ -255,13 +257,15 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             )}
 
             <div className="action-buttons action-buttons-mobile">
-              <button
-                className="btn btn-secondary"
-                disabled={isAIThinking}
-                onClick={openAnalyzer}
-              >
-                Analyzer
-              </button>
+              {analysisEnabled && (
+                <button
+                  className="btn btn-secondary"
+                  disabled={isAIThinking}
+                  onClick={openAnalyzer}
+                >
+                  Analyzer
+                </button>
+              )}
               <button
                 className="btn btn-secondary"
                 disabled={state.game.bag.count === 0 || isAIThinking}
@@ -307,7 +311,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
           <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
         )}
 
-        {showAnalyzer && (
+        {analysisEnabled && showAnalyzer && (
           <AnalyzerPanel
             board={state.game.board}
             rack={currentPlayer?.rack ?? []}
@@ -388,13 +392,15 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
               )}
 
               <div className="action-buttons">
-                <button
-                  className="btn btn-secondary"
-                  disabled={isAIThinking}
-                  onClick={openAnalyzer}
-                >
-                  Analyzer
-                </button>
+                {analysisEnabled && (
+                  <button
+                    className="btn btn-secondary"
+                    disabled={isAIThinking}
+                    onClick={openAnalyzer}
+                  >
+                    Analyzer
+                  </button>
+                )}
                 <button
                   className="btn btn-secondary"
                   disabled={state.game.bag.count === 0 || isAIThinking}
@@ -449,7 +455,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
         <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
       )}
 
-      {showAnalyzer && (
+      {analysisEnabled && showAnalyzer && (
         <AnalyzerPanel
           board={state.game.board}
           rack={currentPlayer?.rack ?? []}

@@ -1,4 +1,5 @@
 import type { Tile as TileType } from '../../types/Tile';
+import { isUnassignedBlank } from '../../types/Tile';
 
 interface TileProps {
   tile: TileType;
@@ -23,14 +24,18 @@ export function Tile({
 }: TileProps) {
   const letterSize = Math.max(11, Math.round(size * 0.42));
   const scoreSize = Math.max(7, Math.round(size * 0.2));
+  const blank = !!tile.isBlank;
+  const unassigned = isUnassignedBlank(tile);
+  const face = unassigned ? '★' : blank ? tile.letter.toLowerCase() : tile.letter;
+  const label = unassigned ? 'Blank tile' : blank ? `Blank ${tile.letter}` : `${tile.letter} ${tile.score}`;
 
   return (
     <div
-      className={`tile ${isSelected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${justPlaced ? 'just-placed' : ''}`}
+      className={`tile ${blank ? 'tile-blank' : ''} ${unassigned ? 'tile-blank-unassigned' : ''} ${isSelected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${justPlaced ? 'just-placed' : ''}`}
       style={{
         width: size,
         height: size,
-        touchAction: 'manipulation',
+        touchAction: 'none',
         cursor: isDragging ? 'grabbing' : 'grab',
         ...style,
       }}
@@ -38,11 +43,16 @@ export function Tile({
       onPointerDown={onPointerDown}
       onContextMenu={e => e.preventDefault()}
       role={onClick ? 'button' : undefined}
-      aria-label={`${tile.letter} ${tile.score}${isSelected ? ' selected' : ''}`}
+      aria-label={`${label}${isSelected ? ' selected' : ''}`}
       aria-pressed={onClick ? !!isSelected : undefined}
     >
-      <span className="tile-letter" style={{ fontSize: letterSize }}>{tile.letter}</span>
-      <span className="tile-score" style={{ fontSize: scoreSize }}>{tile.score}</span>
+      <span
+        className="tile-letter"
+        style={{ fontSize: unassigned ? Math.round(size * 0.5) : letterSize }}
+      >
+        {face}
+      </span>
+      {!blank && <span className="tile-score" style={{ fontSize: scoreSize }}>{tile.score}</span>}
     </div>
   );
 }

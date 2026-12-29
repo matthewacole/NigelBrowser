@@ -11,6 +11,8 @@ export interface RecordedTilePlacement {
   col: number;
   letter: string;
   score: number;
+  /** True when the tile was played as a blank (letter is the chosen letter). */
+  isBlank?: boolean;
 }
 
 export type TurnActionRecord =
@@ -86,6 +88,12 @@ export interface GameState {
   gameId: string;
   /** Passes and exchanges since the last scoring play. */
   scorelessTurns: number;
+  /**
+   * Chosen at game setup: when false, no hints, best-move feedback or
+   * post-game engine analysis are shown for this game. Missing means true
+   * (legacy saved games).
+   */
+  analysisEnabled?: boolean;
 }
 
 export function createInitialGameState(): GameState {
@@ -99,6 +107,7 @@ export function createInitialGameState(): GameState {
     turnNumber: 0,
     gameId: crypto.randomUUID(),
     scorelessTurns: 0,
+    analysisEnabled: true,
   };
 }
 

@@ -1,6 +1,6 @@
 import * as configsModule from '@scrabble-solver/configs';
 import { solve } from '@scrabble-solver/solver';
-import { Board, Tile as SolverTile } from '@scrabble-solver/types';
+import { Board, Cell, Tile as SolverTile } from '@scrabble-solver/types';
 import { Trie } from '@kamilmielnik/trie';
 import type { SolverCandidate, CandidateCell } from '../types/AI';
 import { parseWordList } from './wordList';
@@ -22,6 +22,35 @@ interface RawResult {
 
 function cellsToWord(cells: RawCell[]): string {
   return cells.map(cell => cell.tile.character).join('').toUpperCase();
+}
+
+/** Build a solver board from CGP-style rows (uppercase natural, lowercase blank). */
+function solverBoardFromRows(rows: string[]): Board {
+  const normalized = rows.map(row => row.padEnd(15, ' ').slice(0, 15));
+  const boardRows = Array.from({ length: 15 }, (_, y) =>
+    Array.from({ length: 15 }, (_, x) => {
+      const ch = normalized[y][x] ?? ' ';
+      if (!ch || ch === ' ' || ch === '.') {
+        return new Cell({ isEmpty: true, tile: SolverTile.Null, x, y });
+      }
+      const isBlank = ch >= 'a' && ch <= 'z';
+      return new Cell({
+        isEmpty: false,
+        tile: new SolverTile({ character: ch.toLowerCase(), isBlank }),
+        x,
+        y,
+      });
+    })
+  );
+  return new Board({ rows: boardRows });
+}
+
+function solverRackTile(letter: string): SolverTile {
+  const upper = letter.toUpperCase();
+  if (upper === '?' || upper === '_' || upper.trim() === '') {
+    return new SolverTile({ character: '?', isBlank: true });
+  }
+  return new SolverTile({ character: upper.toLowerCase() });
 }
 
 /**
@@ -56,12 +85,8 @@ export class SolverEngine {
       throw new Error('Solver engine is not initialized');
     }
 
-    const solverBoard = Board.fromStringArray(
-      rows.map(row => row.padEnd(15, ' ').slice(0, 15).toLowerCase())
-    );
-    const tiles = rackLetters.map(letter =>
-      new SolverTile({ character: letter.toLowerCase() })
-    );
+    const solverBoard = solverBoardFromRows(rows);
+    const tiles = rackLetters.map(solverRackTile);
 
     const results = solve(this.trie, this.config, solverBoard, tiles) as RawResult[];
     return normalizeResults(results);
@@ -85,6 +110,7 @@ export function normalizeResults(results: RawResult[]): SolverCandidate[] {
       row: cell.y,
       col: cell.x,
       letter: cell.tile.character.toUpperCase(),
+      ...(cell.tile.isBlank ? { isBlank: true } : {}),
     }));
 
     const word = cellsToWord(cells);

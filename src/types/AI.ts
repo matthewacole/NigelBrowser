@@ -2,6 +2,8 @@ export interface CandidateCell {
   row: number;
   col: number;
   letter: string;
+  /** True when this newly placed tile is played as a blank (scores 0). */
+  isBlank?: boolean;
 }
 
 /** Wolges-native representation of a play, used for simulation. */

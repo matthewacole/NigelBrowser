@@ -299,11 +299,18 @@ export function buildMoveFromCandidate(
 
   for (const cell of candidate.placements) {
     const letter = cell.letter.toUpperCase();
-    const tileIdx = rackCopy.findIndex(t => t.letter === letter);
+    // A blank placement consumes an unassigned blank from the rack and gives
+    // that tile the chosen letter (score stays 0).
+    const tileIdx = cell.isBlank
+      ? rackCopy.findIndex(t => !!t.isBlank)
+      : rackCopy.findIndex(t => !t.isBlank && t.letter === letter);
     if (tileIdx === -1) {
-      return { words: [], error: `rack missing letter '${letter}' for ${candidate.word}` };
+      return { words: [], error: `rack missing ${cell.isBlank ? 'blank' : `letter '${letter}'`} for ${candidate.word}` };
     }
-    placements.push({ tile: rackCopy[tileIdx], row: cell.row, col: cell.col });
+    const tile = cell.isBlank
+      ? { ...rackCopy[tileIdx], letter, score: 0, isBlank: true }
+      : rackCopy[tileIdx];
+    placements.push({ tile, row: cell.row, col: cell.col });
     rackCopy.splice(tileIdx, 1);
   }
 

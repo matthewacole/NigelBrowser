@@ -3,7 +3,7 @@ import type { EnginePlay, SolverCandidate } from '../types/AI';
 import { solverManager } from '../solver/SolverManager';
 import { rankCandidates } from '../ai/AIPolicy';
 import { leaveValueForCandidate, computeLeaveValue } from '../ai/leave';
-import { createTile } from '../types/Tile';
+import { createBlankTile, createTile } from '../types/Tile';
 import { createStandardBoard, type BoardSquare } from '../types/BoardSquare';
 import { hashString } from '../utils/random';
 
@@ -53,10 +53,18 @@ export const REVIEW_CLASS_ORDER: ReviewClass[] = [
 /** Moves worth jumping between with the up/down keys. */
 export const KEY_MOVE_CLASSES: ReviewClass[] = ['brilliant', 'great', 'inaccuracy', 'mistake', 'blunder'];
 
+/**
+ * Two-player reviews use Wolges Monte Carlo simulation (win probability).
+ * Three- and four-player reviews use static score + leave equity, because the
+ * vendored Wolges simulation entry point only accepts two seats.
+ */
+export type ReviewBasis = 'simulation' | 'static';
+
 export interface ReviewCell {
   row: number;
   col: number;
   letter: string;
+  isBlank?: boolean;
 }
 
 export interface ReviewCandidate {
@@ -71,13 +79,14 @@ export interface ReviewCandidate {
   leave: string;
   leaveValue: number;
   staticEquity: number;
-  win: number;
-  winVariance: number;
-  spread: number;
-  equity: number;
-  iterations: number;
+  /** Simulation results (only present for two-player simulation reviews). */
+  win?: number;
+  winVariance?: number;
+  spread?: number;
+  equity?: number;
+  iterations?: number;
   /** 95% margin of error of the simulated win probability. */
-  margin: number;
+  margin?: number;
   isPlayed: boolean;
   placements: ReviewCell[];
 }
@@ -87,6 +96,7 @@ export interface ReviewTurn {
   turnNumber: number;
   playerIndex: number;
   action: 'play' | 'exchange' | 'pass';
+  basis: ReviewBasis;
   playedWord: string;
   playedNotation: string;
   playedScore: number;
@@ -102,6 +112,8 @@ export interface ReviewTurn {
   winLossMargin: number;
   /** Spread points given up versus the best simulated move. */
   spreadLoss: number;
+  /** Static equity (score + leave) given up versus the best static move. */
+  equityLoss: number;
   moveClass?: ReviewClass;
   /** True when the win loss is within the simulation's margin of error. */
   uncertain: boolean;
@@ -127,11 +139,13 @@ export interface ReviewPlayerStats {
   gradedMoves: number;
   totalPlayMoves: number;
   classCounts: ReviewClassCounts;
-  /** Moves that matched the engine's top simulated play (best/great/brilliant). */
+  /** Moves that matched the engine's top play (best/great/brilliant). */
   engineChoices: number;
   totalWinLoss: number;
   totalSpreadLoss: number;
   avgWinLoss: number;
+  totalEquityLoss: number;
+  avgEquityLoss: number;
   accuracy: number;
 }
 
@@ -146,6 +160,7 @@ export interface GameReviewData {
   gameId: string;
   gameSignature: string;
   playerCount: number;
+  basis: ReviewBasis;
   reviewable: boolean;
   reason?: string;
   turns: ReviewTurn[];
@@ -155,12 +170,13 @@ export interface GameReviewData {
   settings: { topK: number; plies: number | null; maxMs: number };
 }
 
-export const REVIEW_VERSION = 1;
+export const REVIEW_VERSION = 2;
 const TOP_K = 3;
 const REVIEW_PLIES = 3;
 const REVIEW_MAX_MS = 1400;
 const REVIEW_ITERATIONS = 600;
-const CACHE_PREFIX = 'nigel_review_v1_';
+const CACHE_PREFIX = 'nigel_review_v2_';
+const STATIC_ACCURACY_MULTIPLIER = 4;
 
 function emptyClassCounts(): ReviewClassCounts {
   return {
@@ -192,8 +208,38 @@ function playKey(play: EnginePlay): string {
   return `${play.down ? 1 : 0}:${play.lane}:${play.idx}:${play.word.join(',')}:${play.score}`;
 }
 
-function placeKey(row: number, col: number, letter: string): string {
-  return `${row},${col},${letter.toUpperCase()}`;
+function placeKey(row: number, col: number, letter: string, isBlank?: boolean): string {
+  return `${row},${col},${isBlank ? 'b' : 'n'},${letter.toUpperCase()}`;
+}
+
+function placementsKey(placements: { row: number; col: number; letter: string; isBlank?: boolean }[]): string {
+  return placements
+    .map(cell => placeKey(cell.row, cell.col, cell.letter, cell.isBlank))
+    .sort()
+    .join('|');
+}
+
+function placementsMatch(
+  a: { row: number; col: number; letter: string; isBlank?: boolean }[],
+  b: { row: number; col: number; letter: string; isBlank?: boolean }[],
+): boolean {
+  if (a.length !== b.length) return false;
+  const keys = new Set(a.map(cell => placeKey(cell.row, cell.col, cell.letter, cell.isBlank)));
+  return b.every(cell => keys.has(placeKey(cell.row, cell.col, cell.letter, cell.isBlank)));
+}
+
+/** Grade a static equity loss (points of score + leave). Used for 3–4 player reviews and Try a Move. */
+export function classifyEquityLoss(loss: number): ReviewClass {
+  if (loss <= 0.5) return 'best';
+  if (loss <= 2) return 'excellent';
+  if (loss <= 5) return 'good';
+  if (loss <= 10) return 'inaccuracy';
+  if (loss <= 18) return 'mistake';
+  return 'blunder';
+}
+
+export function staticAccuracyFromLoss(loss: number): number {
+  return Math.max(0, Math.min(100, Math.round(100 - loss * STATIC_ACCURACY_MULTIPLIER)));
 }
 
 interface CandidateMeta {
@@ -228,6 +274,7 @@ function metaFromCandidate(
       row: cell.row,
       col: cell.col,
       letter: cell.letter.toUpperCase(),
+      ...(cell.isBlank ? { isBlank: true } : {}),
     })),
   };
 }
@@ -239,7 +286,8 @@ interface PlayedMoveMeta extends CandidateMeta {
 /**
  * Rebuild the Wolges play for a set of newly placed cells. The board rows are
  * the pre-move position; gaps between new tiles become 0 entries (existing
- * board tiles), matching Wolges' own `word` encoding.
+ * board tiles), matching Wolges' own `word` encoding. Blank placements use
+ * negative letter codes.
  */
 export function buildEnginePlayFromCells(
   boardRows: string[],
@@ -248,9 +296,9 @@ export function buildEnginePlayFromCells(
   score: number,
 ): EnginePlay | null {
   if (cells.length === 0) return null;
-  const byCell = new Map<string, string>();
+  const byCell = new Map<string, ReviewCell>();
   for (const cell of cells) {
-    byCell.set(`${cell.row},${cell.col}`, cell.letter.toUpperCase());
+    byCell.set(`${cell.row},${cell.col}`, cell);
   }
   const rows = cells.map(cell => cell.row);
   const cols = cells.map(cell => cell.col);
@@ -259,16 +307,21 @@ export function buildEnginePlayFromCells(
   const startCol = Math.min(...cols);
   const endCol = Math.max(...cols);
 
+  const codeFor = (cell: ReviewCell): number => {
+    const code = cell.letter.toUpperCase().charCodeAt(0) - 64;
+    return cell.isBlank ? -code : code;
+  };
+
   const word: number[] = [];
   if (horizontal) {
     for (let col = startCol; col <= endCol; col++) {
-      const letter = byCell.get(`${startRow},${col}`);
-      word.push(letter ? letter.charCodeAt(0) - 64 : 0);
+      const cell = byCell.get(`${startRow},${col}`);
+      word.push(cell ? codeFor(cell) : 0);
     }
   } else {
     for (let row = startRow; row <= endRow; row++) {
-      const letter = byCell.get(`${row},${startCol}`);
-      word.push(letter ? letter.charCodeAt(0) - 64 : 0);
+      const cell = byCell.get(`${row},${startCol}`);
+      word.push(cell ? codeFor(cell) : 0);
     }
   }
 
@@ -308,10 +361,21 @@ function buildEnginePlayFromPlacements(
 
   return buildEnginePlayFromCells(
     snapshot.rows,
-    placements.map(p => ({ row: p.row, col: p.col, letter: p.letter.toUpperCase() })),
+    placements.map(p => ({
+      row: p.row,
+      col: p.col,
+      letter: p.letter.toUpperCase(),
+      ...(p.isBlank ? { isBlank: true } : {}),
+    })),
     horizontal,
     action.score,
   );
+}
+
+function removeFromRack(rack: string[], letter: string, isBlank?: boolean): void {
+  const target = isBlank ? '?' : letter.toUpperCase();
+  const idx = rack.indexOf(target);
+  if (idx >= 0) rack.splice(idx, 1);
 }
 
 function buildPlayedMeta(
@@ -321,18 +385,20 @@ function buildPlayedMeta(
 ): PlayedMoveMeta | null {
   const placements = action.placements;
   if (!placements || placements.length === 0) return null;
-  const targetKeys = new Set(placements.map(p => placeKey(p.row, p.col, p.letter)));
+  const playedCells: ReviewCell[] = placements.map(p => ({
+    row: p.row,
+    col: p.col,
+    letter: p.letter.toUpperCase(),
+    ...(p.isBlank ? { isBlank: true } : {}),
+  }));
 
   // 1. Prefer an exact solver candidate (also resolves single-tile direction).
   let match: SolverCandidate | undefined;
   for (const candidate of solverCandidates) {
     if (candidate.score !== action.score) continue;
-    if (candidate.placements.length !== placements.length) continue;
-    const keys = candidate.placements.map(p => placeKey(p.row, p.col, p.letter));
-    if (keys.every(key => targetKeys.has(key))) {
-      match = candidate;
-      break;
-    }
+    if (!placementsMatch(candidate.placements, playedCells)) continue;
+    match = candidate;
+    break;
   }
 
   if (match?.enginePlay) {
@@ -344,15 +410,14 @@ function buildPlayedMeta(
   const enginePlay = buildEnginePlayFromPlacements(action, snapshot);
   if (!enginePlay) return null;
   const remaining = snapshot.rack.map(letter => letter.toUpperCase());
-  for (const placement of placements) {
-    const idx = remaining.indexOf(placement.letter.toUpperCase());
-    if (idx >= 0) remaining.splice(idx, 1);
+  for (const placement of playedCells) {
+    removeFromRack(remaining, placement.letter, placement.isBlank);
   }
   remaining.sort();
   const leave = remaining.join('');
   const leaveValue = computeLeaveValue(remaining, snapshot.bagCount);
-  const startRow = Math.min(...placements.map(p => p.row));
-  const startCol = Math.min(...placements.map(p => p.col));
+  const startRow = Math.min(...playedCells.map(p => p.row));
+  const startCol = Math.min(...playedCells.map(p => p.col));
   const horizontal = !enginePlay.down;
   return {
     enginePlay,
@@ -364,13 +429,29 @@ function buildPlayedMeta(
     leave,
     leaveValue,
     staticEquity: action.score + leaveValue,
-    placements: placements.map(p => ({ row: p.row, col: p.col, letter: p.letter.toUpperCase() })),
+    placements: playedCells,
   };
 }
 
-function marginOfError(variance: number | undefined, n: number): number {
-  if (!variance || n < 2) return 0;
+function marginOfError(variance: number | undefined, n: number | undefined): number {
+  if (!variance || !n || n < 2) return 0;
   return 1.96 * Math.sqrt(Math.max(0, variance) / n);
+}
+
+function buildReason(best: ReviewCandidate, played: ReviewCandidate): string | undefined {
+  const parts: string[] = [];
+  if (best.placements.length === 7 && played.placements.length < 7) {
+    parts.push(`Missed bingo: ${best.word} scores ${best.score}.`);
+  } else if (best.score - played.score >= 8) {
+    parts.push(`Better score: ${best.word} for ${best.score} vs ${played.score}.`);
+  }
+  if (best.leave && best.leaveValue - played.leaveValue >= 2) {
+    parts.push(`Keeps a stronger leave (${best.leave}).`);
+  }
+  if (parts.length === 0) {
+    parts.push(`Engine preferred ${best.notation} for ${best.score}.`);
+  }
+  return parts.join(' ');
 }
 
 function classifyPlayed(
@@ -388,31 +469,35 @@ function classifyPlayed(
 } | null {
   if (candidates.length === 0) return null;
   const sorted = [...candidates].sort((a, b) => {
-    if (b.win !== a.win) return b.win - a.win;
-    if (b.spread !== a.spread) return b.spread - a.spread;
-    return b.equity - a.equity;
+    const aw = a.win ?? 0;
+    const bw = b.win ?? 0;
+    if (bw !== aw) return bw - aw;
+    const asp = a.spread ?? 0;
+    const bsp = b.spread ?? 0;
+    if (bsp !== asp) return bsp - asp;
+    return (b.equity ?? 0) - (a.equity ?? 0);
   });
   const best = sorted[0];
   const played = candidates.find(candidate => candidate.key === playedKey);
   if (!played) return null;
 
-  const winLoss = Math.max(0, best.win - played.win);
-  const winLossMargin = Math.sqrt(best.margin * best.margin + played.margin * played.margin);
-  const spreadLoss = Math.max(0, best.spread - played.spread);
+  const winLoss = Math.max(0, (best.win ?? 0) - (played.win ?? 0));
+  const margin = Math.sqrt(
+    (best.margin ?? 0) * (best.margin ?? 0) + (played.margin ?? 0) * (played.margin ?? 0)
+  );
+  const spreadLoss = Math.max(0, (best.spread ?? 0) - (played.spread ?? 0));
   const isBest = played.key === best.key || winLoss <= 1e-6;
 
   let moveClass: ReviewClass;
-  let reason: string | undefined;
-
   if (isBest) {
     const maxScoreCandidate = [...candidates].sort((a, b) => b.score - a.score)[0];
     const isBrilliant = !!maxScoreCandidate
       && played.score <= maxScoreCandidate.score - 12
-      && played.win > maxScoreCandidate.win + Math.max(0.005, winLossMargin);
+      && (played.win ?? 0) > (maxScoreCandidate.win ?? 0) + Math.max(0.005, margin);
     const others = candidates.filter(candidate => candidate.key !== played.key);
-    const secondWin = others.length > 0 ? Math.max(...others.map(candidate => candidate.win)) : -Infinity;
+    const secondWin = others.length > 0 ? Math.max(...others.map(candidate => candidate.win ?? 0)) : -Infinity;
     const isGreat = others.length > 0
-      && played.win - secondWin >= Math.max(0.03, winLossMargin);
+      && (played.win ?? 0) - secondWin >= Math.max(0.03, margin);
     moveClass = isBrilliant ? 'brilliant' : isGreat ? 'great' : 'best';
   } else if (winLoss <= 0.01) {
     moveClass = 'excellent';
@@ -426,29 +511,53 @@ function classifyPlayed(
     moveClass = 'blunder';
   }
 
-  if (!isBest) {
-    const parts: string[] = [];
-    if (best.placements.length === 7 && played.placements.length < 7) {
-      parts.push(`Missed bingo: ${best.word} scores ${best.score}.`);
-    } else if (best.score - played.score >= 8) {
-      parts.push(`Better score: ${best.word} for ${best.score} vs ${played.score}.`);
-    }
-    if (best.leave && best.leaveValue - played.leaveValue >= 2) {
-      parts.push(`Keeps a stronger leave (${best.leave}).`);
-    }
-    if (parts.length === 0) {
-      parts.push(`Engine preferred ${best.notation} for ${best.score}.`);
-    }
-    reason = parts.join(' ');
-  }
+  const uncertain = !isBest && winLoss > 0 && winLoss <= margin;
+  return {
+    best,
+    played,
+    moveClass,
+    winLoss,
+    winLossMargin: margin,
+    spreadLoss,
+    uncertain,
+    reason: isBest ? undefined : buildReason(best, played),
+  };
+}
 
-  const uncertain = !isBest && winLoss > 0 && winLoss <= winLossMargin;
-  return { best, played, moveClass, winLoss, winLossMargin, spreadLoss, uncertain, reason };
+function classifyStatic(
+  candidates: ReviewCandidate[],
+  playedKey: string,
+): {
+  best: ReviewCandidate;
+  played: ReviewCandidate;
+  moveClass: ReviewClass;
+  equityLoss: number;
+  reason?: string;
+} | null {
+  if (candidates.length === 0) return null;
+  const sorted = [...candidates].sort((a, b) => {
+    if (b.staticEquity !== a.staticEquity) return b.staticEquity - a.staticEquity;
+    return b.score - a.score;
+  });
+  const best = sorted[0];
+  const played = candidates.find(candidate => candidate.key === playedKey);
+  if (!played) return null;
+  const equityLoss = Math.max(0, best.staticEquity - played.staticEquity);
+  const isBest = played.key === best.key || equityLoss <= 0.5;
+  const moveClass = classifyEquityLoss(equityLoss);
+  return {
+    best,
+    played,
+    moveClass: isBest && moveClass !== 'best' ? 'best' : moveClass,
+    equityLoss,
+    reason: isBest ? undefined : buildReason(best, played),
+  };
 }
 
 function buildUngradedTurn(
   move: RecordedMove,
   moveIndex: number,
+  basis: ReviewBasis,
   error: string,
   snapshot?: MoveSnapshot,
   candidates: ReviewCandidate[] = [],
@@ -463,7 +572,12 @@ function buildUngradedTurn(
     playedWord = action.word;
     playedScore = action.score;
     playedDirection = action.direction;
-    playedCells = (action.placements ?? []).map(p => ({ row: p.row, col: p.col, letter: p.letter.toUpperCase() }));
+    playedCells = (action.placements ?? []).map(p => ({
+      row: p.row,
+      col: p.col,
+      letter: p.letter.toUpperCase(),
+      ...(p.isBlank ? { isBlank: true } : {}),
+    }));
     if (playedCells.length > 0) {
       const startRow = Math.min(...playedCells.map(c => c.row));
       const startCol = Math.min(...playedCells.map(c => c.col));
@@ -480,6 +594,7 @@ function buildUngradedTurn(
     turnNumber: move.turnNumber,
     playerIndex: move.playerIndex,
     action: action.type,
+    basis,
     playedWord,
     playedNotation,
     playedScore,
@@ -490,6 +605,7 @@ function buildUngradedTurn(
     winLoss: 0,
     winLossMargin: 0,
     spreadLoss: 0,
+    equityLoss: 0,
     uncertain: false,
     ungraded: true,
     error,
@@ -502,9 +618,11 @@ export interface RunGameReviewOptions {
 }
 
 /**
- * Analyse every turn of a finished two-player game with Wolges:
- * static solve -> shortlist (best static moves + the played move) -> Monte Carlo
- * simulation -> Tilefish-style move classification and summary metrics.
+ * Analyse every turn of a finished game.
+ * - Two players: static solve -> shortlist -> Wolges Monte Carlo simulation ->
+ *   Tilefish-style move classification and win% metrics.
+ * - Three or four players: static solve only, graded by static equity
+ *   (score + leave), because the bundled Wolges simulation supports two seats.
  */
 export async function runGameReview(
   game: GameState,
@@ -512,24 +630,26 @@ export async function runGameReview(
 ): Promise<GameReviewData> {
   const turns: ReviewTurn[] = [];
   const signature = gameSignature(game);
+  const basis: ReviewBasis = game.players.length === 2 ? 'simulation' : 'static';
   const base: GameReviewData = {
     version: REVIEW_VERSION,
     gameId: game.gameId,
     gameSignature: signature,
     playerCount: game.players.length,
+    basis,
     reviewable: true,
     turns,
     players: [],
     timeline: [],
     analyzedAt: Date.now(),
-    settings: { topK: TOP_K, plies: REVIEW_PLIES, maxMs: REVIEW_MAX_MS },
+    settings: { topK: TOP_K, plies: basis === 'simulation' ? REVIEW_PLIES : null, maxMs: REVIEW_MAX_MS },
   };
 
-  if (game.players.length !== 2) {
+  if (game.analysisEnabled === false) {
     return {
       ...base,
       reviewable: false,
-      reason: 'Full game review uses two-player win probability and is available for two-player games.',
+      reason: 'Analysis and hints were turned off for this game.',
     };
   }
 
@@ -552,11 +672,11 @@ export async function runGameReview(
     const snapshot = move.snapshot;
 
     if (move.action.type !== 'play') {
-      turns.push(buildUngradedTurn(move, moveIndex, move.action.type === 'exchange' ? 'Exchange' : 'Pass', snapshot));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, move.action.type === 'exchange' ? 'Exchange' : 'Pass', snapshot));
       continue;
     }
     if (!snapshot) {
-      turns.push(buildUngradedTurn(move, moveIndex, 'Position snapshot unavailable for this move.'));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, 'Position snapshot unavailable for this move.'));
       continue;
     }
 
@@ -568,11 +688,83 @@ export async function runGameReview(
     try {
       solverCandidates = await solverManager.solveRows(snapshot.rows, snapshot.rack);
     } catch (error) {
-      turns.push(buildUngradedTurn(move, moveIndex, `Solver unavailable: ${error instanceof Error ? error.message : String(error)}`, snapshot));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, `Solver unavailable: ${error instanceof Error ? error.message : String(error)}`, snapshot));
       continue;
     }
 
     const ranked = rankCandidates(solverCandidates, snapshot.rack, snapshot.bagCount);
+    const playedMeta = buildPlayedMeta(action, snapshot, solverCandidates);
+    if (!playedMeta) {
+      turns.push(buildUngradedTurn(move, moveIndex, basis, 'Played move could not be reconstructed for analysis.', snapshot));
+      continue;
+    }
+
+    if (basis === 'static') {
+      const metaByKey = new Map<string, CandidateMeta>();
+      for (const row of ranked.slice(0, TOP_K)) {
+        const meta = metaFromCandidate(row.candidate, snapshot.rack, snapshot.bagCount, row.utility);
+        metaByKey.set(placementsKey(meta.placements), meta);
+      }
+      const playedPlacementsKey = placementsKey(playedMeta.placements);
+      const playedRanked = ranked.find(row =>
+        row.candidate.score === action.score && placementsMatch(row.candidate.placements, playedMeta.placements)
+      );
+      const playedStaticMeta = playedRanked
+        ? metaFromCandidate(playedRanked.candidate, snapshot.rack, snapshot.bagCount, playedRanked.utility)
+        : playedMeta;
+      metaByKey.set(playedPlacementsKey, playedStaticMeta);
+
+      const candidates: ReviewCandidate[] = [];
+      for (const [key, meta] of metaByKey.entries()) {
+        candidates.push({
+          key,
+          word: meta.word,
+          notation: formatNotation(meta.row, meta.col, meta.horizontal, meta.word),
+          row: meta.row,
+          col: meta.col,
+          horizontal: meta.horizontal,
+          score: meta.score,
+          leave: meta.leave,
+          leaveValue: meta.leaveValue,
+          staticEquity: meta.staticEquity,
+          isPlayed: key === playedPlacementsKey,
+          placements: meta.placements,
+        });
+      }
+
+      const graded = classifyStatic(candidates, playedPlacementsKey);
+      if (!graded) {
+        turns.push(buildUngradedTurn(move, moveIndex, basis, 'Played move was not part of the reviewed shortlist.', snapshot, candidates));
+        continue;
+      }
+
+      turns.push({
+        moveIndex,
+        turnNumber: move.turnNumber,
+        playerIndex: move.playerIndex,
+        action: 'play',
+        basis,
+        playedWord: playedMeta.word,
+        playedNotation: formatNotation(playedMeta.row, playedMeta.col, playedMeta.horizontal, playedMeta.word),
+        playedScore: playedMeta.score,
+        playedCells: playedMeta.placements,
+        playedDirection: playedMeta.horizontal ? 'horizontal' : 'vertical',
+        snapshot,
+        candidates,
+        bestKey: graded.best.key,
+        playedKey: playedPlacementsKey,
+        winLoss: 0,
+        winLossMargin: 0,
+        spreadLoss: 0,
+        equityLoss: graded.equityLoss,
+        moveClass: graded.moveClass,
+        uncertain: false,
+        reason: graded.reason,
+      });
+      options.onProgress?.(completed, playTurns.length, `Analyzed turn ${move.turnNumber}`);
+      continue;
+    }
+
     const topRanked = ranked
       .filter(row => !!row.candidate.enginePlay)
       .slice(0, TOP_K);
@@ -587,11 +779,6 @@ export async function runGameReview(
       playsByKey.set(key, candidate.enginePlay);
     }
 
-    const playedMeta = buildPlayedMeta(action, snapshot, solverCandidates);
-    if (!playedMeta) {
-      turns.push(buildUngradedTurn(move, moveIndex, 'Played move could not be reconstructed for analysis.', snapshot));
-      continue;
-    }
     const playedKey = playKey(playedMeta.enginePlay);
     if (!playsByKey.has(playedKey)) {
       metaByKey.set(playedKey, playedMeta);
@@ -600,7 +787,7 @@ export async function runGameReview(
 
     const plays = Array.from(playsByKey.values());
     if (plays.length < 2) {
-      turns.push(buildUngradedTurn(move, moveIndex, 'Not enough legal alternatives to compare this move.', snapshot));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, 'Not enough legal alternatives to compare this move.', snapshot));
       continue;
     }
 
@@ -621,12 +808,12 @@ export async function runGameReview(
         requestId: `review:${game.gameId}:${moveIndex}`,
       });
     } catch (error) {
-      turns.push(buildUngradedTurn(move, moveIndex, `Simulation unavailable: ${error instanceof Error ? error.message : String(error)}`, snapshot));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, `Simulation unavailable: ${error instanceof Error ? error.message : String(error)}`, snapshot));
       continue;
     }
 
     if (simResults.length === 0) {
-      turns.push(buildUngradedTurn(move, moveIndex, 'Simulation returned no results for this position.', snapshot));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, 'Simulation returned no results for this position.', snapshot));
       continue;
     }
 
@@ -660,15 +847,19 @@ export async function runGameReview(
 
     const graded = classifyPlayed(candidates, playedKey);
     if (!graded) {
-      turns.push(buildUngradedTurn(move, moveIndex, 'Played move was not part of the simulated shortlist.', snapshot, candidates));
+      turns.push(buildUngradedTurn(move, moveIndex, basis, 'Played move was not part of the simulated shortlist.', snapshot, candidates));
       continue;
     }
+
+    const bestStatic = Math.max(...candidates.map(candidate => candidate.staticEquity));
+    const equityLoss = Math.max(0, bestStatic - (graded.played.staticEquity ?? 0));
 
     turns.push({
       moveIndex,
       turnNumber: move.turnNumber,
       playerIndex: move.playerIndex,
       action: 'play',
+      basis,
       playedWord: playedMeta.word,
       playedNotation: formatNotation(playedMeta.row, playedMeta.col, playedMeta.horizontal, playedMeta.word),
       playedScore: playedMeta.score,
@@ -681,6 +872,7 @@ export async function runGameReview(
       winLoss: graded.winLoss,
       winLossMargin: graded.winLossMargin,
       spreadLoss: graded.spreadLoss,
+      equityLoss,
       moveClass: graded.moveClass,
       uncertain: graded.uncertain,
       reason: graded.reason,
@@ -696,6 +888,7 @@ export async function runGameReview(
     let engineChoices = 0;
     let totalWinLoss = 0;
     let totalSpreadLoss = 0;
+    let totalEquityLoss = 0;
     let accuracySum = 0;
     for (const turn of turns) {
       if (turn.playerIndex !== playerIndex || turn.action !== 'play') continue;
@@ -708,7 +901,10 @@ export async function runGameReview(
       }
       totalWinLoss += turn.winLoss;
       totalSpreadLoss += turn.spreadLoss;
-      accuracySum += Math.max(0, 100 - (turn.winLoss / 0.12) * 100);
+      totalEquityLoss += turn.equityLoss;
+      accuracySum += basis === 'static'
+        ? staticAccuracyFromLoss(turn.equityLoss)
+        : Math.max(0, 100 - (turn.winLoss / 0.12) * 100);
     }
     return {
       playerIndex,
@@ -719,22 +915,27 @@ export async function runGameReview(
       totalWinLoss,
       totalSpreadLoss,
       avgWinLoss: gradedMoves > 0 ? totalWinLoss / gradedMoves : 0,
+      totalEquityLoss,
+      avgEquityLoss: gradedMoves > 0 ? totalEquityLoss / gradedMoves : 0,
       accuracy: gradedMoves > 0 ? Math.round(accuracySum / gradedMoves) : 0,
     };
   });
 
-  // Timeline: player 1's win chance with best play after each turn.
-  const timeline: ReviewTimelinePoint[] = [{ moveIndex: -1, winPct: 50 }];
-  let lastWinPct = 50;
-  for (const turn of turns) {
-    if (turn.action === 'play' && turn.bestKey && turn.candidates.length > 0) {
-      const best = turn.candidates.find(c => c.key === turn.bestKey);
-      if (best) {
-        const p0Win = turn.playerIndex === 0 ? best.win : 1 - best.win;
-        lastWinPct = Math.round(Math.max(0, Math.min(1, p0Win)) * 1000) / 10;
+  // Timeline: player 1's win chance with best play after each turn (simulation only).
+  const timeline: ReviewTimelinePoint[] = [];
+  if (basis === 'simulation') {
+    timeline.push({ moveIndex: -1, winPct: 50 });
+    let lastWinPct = 50;
+    for (const turn of turns) {
+      if (turn.action === 'play' && turn.bestKey && turn.candidates.length > 0) {
+        const best = turn.candidates.find(c => c.key === turn.bestKey);
+        if (best && typeof best.win === 'number') {
+          const p0Win = turn.playerIndex === 0 ? best.win : 1 - best.win;
+          lastWinPct = Math.round(Math.max(0, Math.min(1, p0Win)) * 1000) / 10;
+        }
       }
+      timeline.push({ moveIndex: turn.moveIndex, winPct: lastWinPct });
     }
-    timeline.push({ moveIndex: turn.moveIndex, winPct: lastWinPct });
   }
 
   return {
@@ -751,7 +952,7 @@ export function saveReviewCache(data: GameReviewData): void {
     const key = CACHE_PREFIX + data.gameId;
     // Keep only the most recent game review in the browser cache.
     for (const existing of Object.keys(localStorage)) {
-      if (existing.startsWith(CACHE_PREFIX) && existing !== key) {
+      if (existing.startsWith('nigel_review_v') && existing !== key) {
         localStorage.removeItem(existing);
       }
     }
@@ -774,15 +975,22 @@ export function loadReviewCache(game: GameState): GameReviewData | null {
   }
 }
 
-/** Build a board grid (with premium squares) from 15 lowercase board rows. */
+/** Build a board grid (with premium squares) from CGP-style board rows. */
 export function boardFromRows(rows: string[]): BoardSquare[][] {
   const board = createStandardBoard();
   for (let row = 0; row < 15; row++) {
     const text = rows[row] ?? '';
     for (let col = 0; col < 15; col++) {
       const ch = text[col];
-      if (ch && /[a-zA-Z]/.test(ch)) {
-        board[row][col] = { ...board[row][col], tile: createTile(ch.toUpperCase()) };
+      if (!ch || !/[a-zA-Z]/.test(ch)) continue;
+      const tile = ch >= 'a' && ch <= 'z'
+        ? createBlankTile()
+        : createTile(ch.toUpperCase());
+      if (tile.isBlank) {
+        // Assigned-blank blank tiles on the board show the chosen letter, score 0.
+        board[row][col] = { ...board[row][col], tile: { ...tile, letter: ch.toUpperCase(), score: 0 } };
+      } else {
+        board[row][col] = { ...board[row][col], tile };
       }
     }
   }

@@ -8,11 +8,14 @@ import { BoardGrid, type BoardGridHandle } from '../Board/BoardGrid';
 import { Rack } from '../Rack/Rack';
 import { useResponsive } from '../../hooks/useResponsive';
 import { solverManager } from '../../solver/SolverManager';
+import { computeLeaveValue } from '../../ai/leave';
 import {
   boardFromRows,
   buildEnginePlayFromCells,
+  classifyEquityLoss,
   REVIEW_CLASS_LABELS,
   REVIEW_CLASS_SYMBOLS,
+  type ReviewBasis,
   type ReviewClass,
   type ReviewTurn,
 } from '../../analysis/gameReview';
@@ -25,18 +28,24 @@ interface TryMoveModalProps {
 }
 
 interface TryResult {
+  basis: ReviewBasis;
   moveClass?: ReviewClass;
   ungraded?: boolean;
   error?: string;
   uncertain?: boolean;
-  winLoss: number;
-  margin: number;
-  spreadLoss: number;
-  playedWin: number;
-  bestWin: number;
+  // Simulation results (two-player reviews)
+  winLoss?: number;
+  margin?: number;
+  spreadLoss?: number;
+  playedWin?: number;
+  bestWin?: number;
+  iterations?: number;
+  // Static results (three/four-player reviews)
+  equityLoss?: number;
+  playedEquity?: number;
+  bestEquity?: number;
   bestNotation?: string;
   bestScore?: number;
-  iterations: number;
   word: string;
   score: number;
 }
@@ -45,9 +54,13 @@ function keyOf(play: EnginePlay): string {
   return `${play.down ? 1 : 0}:${play.lane}:${play.idx}:${play.word.join(',')}:${play.score}`;
 }
 
-function marginOf(result: { winVariance?: number; iterations: number }): number {
-  if (!result.winVariance || result.iterations < 2) return 0;
+function marginOf(result: { winVariance?: number; iterations?: number }): number {
+  if (!result.winVariance || !result.iterations || result.iterations < 2) return 0;
   return 1.96 * Math.sqrt(Math.max(0, result.winVariance) / result.iterations);
+}
+
+function failedResult(basis: ReviewBasis, word: string, score: number, error: string): TryResult {
+  return { basis, ungraded: true, error, word, score };
 }
 
 export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
@@ -79,20 +92,56 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
     setJudging(true);
     setResult(null);
     const word = move.wordsFormed[0] ?? '';
+    const basis = turn.basis;
+
     try {
+      if (basis === 'static') {
+        const bestCandidate = [...turn.candidates].sort((a, b) => {
+          if (b.staticEquity !== a.staticEquity) return b.staticEquity - a.staticEquity;
+          return b.score - a.score;
+        })[0];
+        const remaining = snapshot.rack.map(letter => letter.toUpperCase());
+        for (const pt of move.tiles) {
+          const target = pt.tile.isBlank ? '?' : pt.tile.letter.toUpperCase();
+          const idx = remaining.indexOf(target);
+          if (idx >= 0) remaining.splice(idx, 1);
+        }
+        const leaveValue = computeLeaveValue(remaining, snapshot.bagCount);
+        const playedEquity = move.score + leaveValue;
+        const bestEquity = bestCandidate?.staticEquity ?? playedEquity;
+        const equityLoss = Math.max(0, bestEquity - playedEquity);
+        setResult({
+          basis,
+          moveClass: classifyEquityLoss(equityLoss),
+          equityLoss,
+          playedEquity,
+          bestEquity,
+          bestNotation: bestCandidate?.notation,
+          bestScore: bestCandidate?.score,
+          word,
+          score: move.score,
+        });
+        return;
+      }
+
       const triedPlay = buildEnginePlayFromCells(
         snapshot.rows,
-        move.tiles.map(pt => ({ row: pt.row, col: pt.col, letter: pt.tile.letter.toUpperCase() })),
+        move.tiles.map(pt => ({
+          row: pt.row,
+          col: pt.col,
+          letter: pt.tile.letter.toUpperCase(),
+          ...(pt.tile.isBlank ? { isBlank: true } : {}),
+        })),
         move.direction === 'horizontal',
         move.score
       );
       if (!triedPlay) {
-        setResult({ ungraded: true, error: 'That move could not be converted into an engine play.', winLoss: 0, margin: 0, spreadLoss: 0, playedWin: 0, bestWin: 0, iterations: 0, word, score: move.score });
+        setResult(failedResult(basis, word, move.score, 'That move could not be converted into an engine play.'));
         return;
       }
 
       const bestCandidate = turn.candidates.find(candidate => candidate.key === turn.bestKey)
-        ?? [...turn.candidates].sort((a, b) => b.win - a.win)[0];
+        ?? [...turn.candidates].sort((a, b) => (b.win ?? 0) - (a.win ?? 0))[0];
       const plays: EnginePlay[] = [triedPlay];
       let bestPlay: EnginePlay | null = null;
       if (bestCandidate) {
@@ -115,13 +164,10 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
 
       const triedResult = sim.find(item => keyOf(item.play) === keyOf(triedPlay));
       if (!triedResult) {
-        setResult({ ungraded: true, error: 'Simulation did not produce a result for that move.', winLoss: 0, margin: 0, spreadLoss: 0, playedWin: 0, bestWin: 0, iterations: 0, word, score: move.score });
+        setResult(failedResult(basis, word, move.score, 'Simulation did not produce a result for that move.'));
         return;
       }
       const leader = [...sim].sort((a, b) => (b.win !== a.win ? b.win - a.win : b.equity - a.equity))[0];
-      const bestResult = bestPlay
-        ? sim.find(item => keyOf(item.play) === keyOf(bestPlay)) ?? leader
-        : leader;
       const winLoss = Math.max(0, leader.win - triedResult.win);
       const margin = Math.sqrt(marginOf(leader) ** 2 + marginOf(triedResult) ** 2);
       const spreadLoss = Math.max(0, (leader.spread ?? leader.equity) - (triedResult.spread ?? triedResult.equity));
@@ -135,6 +181,7 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
       else moveClass = 'blunder';
 
       setResult({
+        basis,
         moveClass,
         uncertain: winLoss > 0 && winLoss <= margin,
         winLoss,
@@ -149,18 +196,7 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
         score: move.score,
       });
     } catch (error) {
-      setResult({
-        ungraded: true,
-        error: error instanceof Error ? error.message : String(error),
-        winLoss: 0,
-        margin: 0,
-        spreadLoss: 0,
-        playedWin: 0,
-        bestWin: 0,
-        iterations: 0,
-        word,
-        score: move.score,
-      });
+      setResult(failedResult(basis, word, move.score, error instanceof Error ? error.message : String(error)));
     } finally {
       setJudging(false);
     }
@@ -212,7 +248,7 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
 
           {judging && (
             <div className="try-move-result">
-              <span className="loading-spinner" /> Simulating your move…
+              <span className="loading-spinner" /> {turn.basis === 'static' ? 'Judging your move…' : 'Simulating your move…'}
             </div>
           )}
 
@@ -230,14 +266,22 @@ export function TryMoveModal({ game, turn, onClose }: TryMoveModalProps) {
                       </span>
                     )}
                   </div>
-                  <div className="try-move-result-stats">
-                    <span>Win% lost <strong>{(result.winLoss * 100).toFixed(1)}%{result.uncertain ? ' (?)' : ''}</strong></span>
-                    <span>Margin <strong>±{(result.margin * 100).toFixed(1)}%</strong></span>
-                    <span>Spread lost <strong>{result.spreadLoss.toFixed(1)}</strong></span>
-                    <span>Your win% <strong>{(result.playedWin * 100).toFixed(1)}%</strong></span>
-                    <span>Best win% <strong>{(result.bestWin * 100).toFixed(1)}%</strong></span>
-                    <span>Iterations <strong>{result.iterations}</strong></span>
-                  </div>
+                  {result.basis === 'static' ? (
+                    <div className="try-move-result-stats">
+                      <span>Equity lost <strong>{(result.equityLoss ?? 0).toFixed(1)}</strong></span>
+                      <span>Your equity <strong>{(result.playedEquity ?? 0).toFixed(1)}</strong></span>
+                      <span>Best equity <strong>{(result.bestEquity ?? 0).toFixed(1)}</strong></span>
+                    </div>
+                  ) : (
+                    <div className="try-move-result-stats">
+                      <span>Win% lost <strong>{((result.winLoss ?? 0) * 100).toFixed(1)}%{result.uncertain ? ' (?)' : ''}</strong></span>
+                      <span>Margin <strong>±{((result.margin ?? 0) * 100).toFixed(1)}%</strong></span>
+                      <span>Spread lost <strong>{(result.spreadLoss ?? 0).toFixed(1)}</strong></span>
+                      <span>Your win% <strong>{((result.playedWin ?? 0) * 100).toFixed(1)}%</strong></span>
+                      <span>Best win% <strong>{((result.bestWin ?? 0) * 100).toFixed(1)}%</strong></span>
+                      <span>Iterations <strong>{result.iterations ?? 0}</strong></span>
+                    </div>
+                  )}
                   {result.moveClass !== 'best' && result.bestNotation && (
                     <p className="try-move-best">Engine preferred {result.bestNotation} for {result.bestScore}.</p>
                   )}

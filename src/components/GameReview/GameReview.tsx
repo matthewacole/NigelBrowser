@@ -44,8 +44,12 @@ function findDefaultTurn(review: GameReviewData): number {
   return firstHighlight >= 0 ? firstHighlight : 0;
 }
 
-function formatPct(value: number): string {
-  return `${(value * 100).toFixed(1)}%`;
+function formatPct(value: number | undefined): string {
+  return `${((value ?? 0) * 100).toFixed(1)}%`;
+}
+
+function candidateRank(candidate: ReviewCandidate, isStatic: boolean): number {
+  return isStatic ? candidate.staticEquity : (candidate.win ?? candidate.staticEquity);
 }
 
 function WinGraph({
@@ -132,9 +136,12 @@ function ReviewBoard({
 }
 
 export function GameReview({ onClose }: GameReviewProps) {
-  const { state } = useGame();
+  const { state, saveReport } = useGame();
   const game = state.game;
-  const [review, setReview] = useState<GameReviewData | null>(() => loadReviewCache(game));
+  const analysisEnabled = game.analysisEnabled !== false;
+  const [review, setReview] = useState<GameReviewData | null>(() =>
+    analysisEnabled ? loadReviewCache(game) : null
+  );
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressState>({ completed: 0, total: 0, label: '' });
   const [error, setError] = useState<string | null>(null);
@@ -185,6 +192,7 @@ export function GameReview({ onClose }: GameReviewProps) {
   const fallbackIndex = review?.reviewable ? findDefaultTurn(review) : 0;
   const activeIndex = Math.max(0, Math.min(turns.length - 1, selectedIndex ?? fallbackIndex));
   const activeTurn = turns[activeIndex];
+  const isStatic = review?.basis === 'static';
 
   useEffect(() => {
     if (review?.reviewable && selectedIndex === null) {
@@ -261,6 +269,16 @@ export function GameReview({ onClose }: GameReviewProps) {
     return Array.from({ length: 15 }, () => '               ');
   }, [activeTurn]);
 
+  const sortedCandidates = useMemo(() => {
+    if (!activeTurn) return [];
+    return [...activeTurn.candidates].sort((a, b) => {
+      const ar = candidateRank(a, !!isStatic);
+      const br = candidateRank(b, !!isStatic);
+      if (br !== ar) return br - ar;
+      return b.score - a.score;
+    });
+  }, [activeTurn, isStatic]);
+
   const previewCandidate: ReviewCandidate | null = useMemo(() => {
     if (!activeTurn || activeTurn.action !== 'play') return null;
     if (previewKey) {
@@ -269,9 +287,9 @@ export function GameReview({ onClose }: GameReviewProps) {
     }
     if (!showBest) return null;
     return activeTurn.candidates.find(candidate => candidate.key === activeTurn.bestKey)
-      ?? [...activeTurn.candidates].sort((a, b) => b.win - a.win)[0]
+      ?? sortedCandidates[0]
       ?? null;
-  }, [activeTurn, previewKey, showBest]);
+  }, [activeTurn, previewKey, showBest, sortedCandidates]);
 
   const overlay = useMemo(() => {
     const map = new Map<string, string>();
@@ -293,16 +311,8 @@ export function GameReview({ onClose }: GameReviewProps) {
   );
 
   const bestCandidate = activeTurn?.candidates.find(candidate => candidate.key === activeTurn.bestKey);
-  const sortedCandidates = useMemo(() => {
-    if (!activeTurn) return [];
-    return [...activeTurn.candidates].sort((a, b) => {
-      if (b.win !== a.win) return b.win - a.win;
-      return b.score - a.score;
-    });
-  }, [activeTurn]);
-
-  const totalAnalyzed = progress.total;
-  const progressPct = totalAnalyzed > 0 ? Math.round((progress.completed / totalAnalyzed) * 100) : 0;
+  const staticGame = game.players.length !== 2;
+  const progressPct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
   return (
     <div className="game-review" role="dialog" aria-modal="true" aria-label="Game Review">
@@ -314,13 +324,18 @@ export function GameReview({ onClose }: GameReviewProps) {
             <p className="review-sub">
               {game.players.map(player => player.name).join(' vs ')}
               {review ? ` · ${turns.length} moves` : ''}
-              {review ? ' · 3-ply Wolges simulation' : ''}
+              {review ? (review.basis === 'static' ? ' · static review (score + leave)' : ' · 3-ply Wolges simulation') : ''}
             </p>
           </div>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={onClose}>
-          ← Back
-        </button>
+        <div className="review-header-actions">
+          <button type="button" className="btn btn-secondary" onClick={saveReport}>
+            Save Report
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            ← Back
+          </button>
+        </div>
       </header>
 
       {running && !review && (
@@ -337,8 +352,9 @@ export function GameReview({ onClose }: GameReviewProps) {
             {progress.total > 0 ? ` (${progress.completed} / ${progress.total})` : ''}
           </div>
           <p className="review-progress-note">
-            Each turn is solved statically, then the top moves and the played move are simulated with Wolges.
-            This can take a minute or two. You can go back and reopen the review later — finished reviews are cached.
+            {staticGame
+              ? 'Each turn is solved with Wolges and ranked by static equity (score + leave). This can take a few seconds.'
+              : 'Each turn is solved statically, then the top moves and the played move are simulated with Wolges. This can take a minute or two. Finished reviews are cached.'}
           </p>
         </div>
       )}
@@ -372,7 +388,12 @@ export function GameReview({ onClose }: GameReviewProps) {
                         <strong>{player.name}</strong>
                         <span>{playerSkillLabel(player)}</span>
                       </div>
-                      <div className="review-accuracy" title="Average move accuracy: 100 for the engine's top simulated move, 0 at a 12% win-chance loss or worse.">
+                      <div
+                        className="review-accuracy"
+                        title={isStatic
+                          ? 'Average move accuracy based on static equity loss (score + leave).'
+                          : "Average move accuracy: 100 for the engine's top simulated move, 0 at a 12% win-chance loss or worse."}
+                      >
                         {stats.accuracy}
                         <small>accuracy</small>
                       </div>
@@ -380,12 +401,23 @@ export function GameReview({ onClose }: GameReviewProps) {
                     <div className="review-stat-grid">
                       <span>Engine's choice</span>
                       <strong>{stats.engineChoices} / {stats.gradedMoves}</strong>
-                      <span>Avg win% lost</span>
-                      <strong>{formatPct(stats.avgWinLoss)}</strong>
-                      <span>Total win% lost</span>
-                      <strong>{formatPct(stats.totalWinLoss)}</strong>
-                      <span>Spread lost</span>
-                      <strong>{stats.totalSpreadLoss.toFixed(1)}</strong>
+                      {isStatic ? (
+                        <>
+                          <span>Avg equity lost</span>
+                          <strong>{stats.avgEquityLoss.toFixed(1)}</strong>
+                          <span>Total equity lost</span>
+                          <strong>{stats.totalEquityLoss.toFixed(1)}</strong>
+                        </>
+                      ) : (
+                        <>
+                          <span>Avg win% lost</span>
+                          <strong>{formatPct(stats.avgWinLoss)}</strong>
+                          <span>Total win% lost</span>
+                          <strong>{formatPct(stats.totalWinLoss)}</strong>
+                          <span>Spread lost</span>
+                          <strong>{stats.totalSpreadLoss.toFixed(1)}</strong>
+                        </>
+                      )}
                     </div>
                     <div className="review-class-chips">
                       {REVIEW_CLASS_ORDER.filter(cls => stats.classCounts[cls] > 0).map(cls => (
@@ -398,7 +430,19 @@ export function GameReview({ onClose }: GameReviewProps) {
                 );
               })}
             </div>
-            <WinGraph timeline={review.timeline} selectedIndex={activeIndex} onSelect={selectIndex} />
+            {isStatic ? (
+              <div className="review-graph review-static-note">
+                <div className="review-graph-head">
+                  <span>Static review</span>
+                </div>
+                <p>
+                  Multiplayer games are reviewed without win% simulation, because the bundled Wolges engine simulates
+                  only two seats. Moves are ranked by static equity (score plus tiles left on the rack).
+                </p>
+              </div>
+            ) : (
+              <WinGraph timeline={review.timeline} selectedIndex={activeIndex} onSelect={selectIndex} />
+            )}
           </section>
 
           <div className="review-main">
@@ -428,7 +472,10 @@ export function GameReview({ onClose }: GameReviewProps) {
                     <div className="review-overlay-caption">
                       <span className="review-overlay-dot" />
                       {previewKey && previewKey !== activeTurn.bestKey ? 'Preview' : 'Best'}: {previewCandidate.notation}
-                      {' '}for {previewCandidate.score} pts · win {formatPct(previewCandidate.win)}
+                      {' '}for {previewCandidate.score} pts
+                      {isStatic
+                        ? ` · equity ${previewCandidate.staticEquity.toFixed(1)}`
+                        : ` · win ${formatPct(previewCandidate.win)}`}
                     </div>
                   )}
                 </div>
@@ -457,18 +504,29 @@ export function GameReview({ onClose }: GameReviewProps) {
                 {activeTurn.ungraded ? (
                   <p className="review-turn-note">
                     {activeTurn.error === 'Exchange' || activeTurn.error === 'Pass'
-                      ? 'Exchanges and passes are listed but not simulated.'
+                      ? 'Exchanges and passes are listed but not analyzed.'
                       : activeTurn.error}
                   </p>
                 ) : (
                   <>
                     <div className="review-turn-stats">
-                      <div><span>Win% lost</span><strong>{(activeTurn.winLoss * 100).toFixed(1)}%{activeTurn.uncertain ? ' (?)' : ''}</strong></div>
-                      <div><span>Margin</span><strong>±{(activeTurn.winLossMargin * 100).toFixed(1)}%</strong></div>
-                      <div><span>Spread lost</span><strong>{activeTurn.spreadLoss.toFixed(1)}</strong></div>
-                      <div><span>Best move</span><strong>{bestCandidate ? `${bestCandidate.notation} (${bestCandidate.score})` : '—'}</strong></div>
+                      {isStatic ? (
+                        <>
+                          <div><span>Equity lost</span><strong>{activeTurn.equityLoss.toFixed(1)}</strong></div>
+                          <div><span>Best equity</span><strong>{bestCandidate ? bestCandidate.staticEquity.toFixed(1) : '—'}</strong></div>
+                          <div><span>Best move</span><strong>{bestCandidate ? `${bestCandidate.notation} (${bestCandidate.score})` : '—'}</strong></div>
+                          <div><span>Best leave</span><strong>{bestCandidate?.leave || '—'}</strong></div>
+                        </>
+                      ) : (
+                        <>
+                          <div><span>Win% lost</span><strong>{(activeTurn.winLoss * 100).toFixed(1)}%{activeTurn.uncertain ? ' (?)' : ''}</strong></div>
+                          <div><span>Margin</span><strong>±{(activeTurn.winLossMargin * 100).toFixed(1)}%</strong></div>
+                          <div><span>Spread lost</span><strong>{activeTurn.spreadLoss.toFixed(1)}</strong></div>
+                          <div><span>Best move</span><strong>{bestCandidate ? `${bestCandidate.notation} (${bestCandidate.score})` : '—'}</strong></div>
+                        </>
+                      )}
                     </div>
-                    {activeTurn.uncertain && (
+                    {!isStatic && activeTurn.uncertain && (
                       <p className="review-turn-note">
                         (?) The win-chance loss is within the simulation's margin of error — treat it as a close call.
                       </p>
@@ -499,13 +557,13 @@ export function GameReview({ onClose }: GameReviewProps) {
                 </div>
 
                 {sortedCandidates.length > 0 && (
-                  <div className="review-candidates">
+                  <div className={`review-candidates ${isStatic ? 'is-static' : ''}`}>
                     <div className="review-candidates-head">
                       <span>Move</span>
                       <span>Pts</span>
                       <span>Leave</span>
-                      <span>Win%</span>
-                      <span>Iter</span>
+                      {isStatic ? <span>Equity</span> : <span>Win%</span>}
+                      {!isStatic && <span>Iter</span>}
                     </div>
                     {sortedCandidates.map(candidate => (
                       <button
@@ -524,15 +582,23 @@ export function GameReview({ onClose }: GameReviewProps) {
                         </span>
                         <span>{candidate.score}</span>
                         <span>{candidate.leave || '—'}</span>
-                        <span>
-                          {formatPct(candidate.win)}
-                          {candidate.margin > 0 ? <small> ±{(candidate.margin * 100).toFixed(1)}</small> : null}
-                        </span>
-                        <span>{candidate.iterations}</span>
+                        {isStatic ? (
+                          <span>{candidate.staticEquity.toFixed(1)}</span>
+                        ) : (
+                          <>
+                            <span>
+                              {formatPct(candidate.win)}
+                              {(candidate.margin ?? 0) > 0 ? <small> ±{((candidate.margin ?? 0) * 100).toFixed(1)}</small> : null}
+                            </span>
+                            <span>{candidate.iterations ?? '—'}</span>
+                          </>
+                        )}
                       </button>
                     ))}
                     <p className="review-candidates-note">
-                      Hover or focus an alternative to preview it on the board. Win% shows the simulated chance for the player to move; ± is the 95% margin of error.
+                      {isStatic
+                        ? 'Hover or focus an alternative to preview it on the board. Equity combines points scored with the value of tiles kept.'
+                        : 'Hover or focus an alternative to preview it on the board. Win% shows the simulated chance for the player to move; ± is the 95% margin of error.'}
                     </p>
                   </div>
                 )}
@@ -570,7 +636,11 @@ export function GameReview({ onClose }: GameReviewProps) {
                         <span className="review-class-chip cls-none">—</span>
                       )}
                       <span className="review-move-loss">
-                        {turn.ungraded ? '—' : `${(turn.winLoss * 100).toFixed(1)}%${turn.uncertain ? ' (?)' : ''}`}
+                        {turn.ungraded
+                          ? '—'
+                          : isStatic
+                            ? `-${turn.equityLoss.toFixed(1)}`
+                            : `${(turn.winLoss * 100).toFixed(1)}%${turn.uncertain ? ' (?)' : ''}`}
                       </span>
                     </button>
                   );

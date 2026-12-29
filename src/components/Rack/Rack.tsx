@@ -7,7 +7,7 @@ interface RackProps {
   selectedTileId: string | null;
   onTileClick: (tile: TileType) => void;
   onTilePointerDown: (tile: TileType, e: React.PointerEvent) => void;
-  /** When true (touch devices), tapping selects a tile instead of starting a drag. */
+  /** Adds the tap-to-place hint styling; dragging works in either mode. */
   tapToPlace?: boolean;
 }
 
@@ -24,8 +24,8 @@ export function Rack({ tiles, selectedTileId, onTileClick, onTilePointerDown, ta
             key={tile.id}
             tile={tile}
             isSelected={tile.id === selectedTileId}
-            onClick={tapToPlace ? () => onTileClick(tile) : undefined}
-            onPointerDown={tapToPlace ? undefined : (e) => onTilePointerDown(tile, e)}
+            onClick={() => onTileClick(tile)}
+            onPointerDown={e => onTilePointerDown(tile, e)}
           />
         ))}
         {Array.from({ length: emptySlots }).map((_, i) => (

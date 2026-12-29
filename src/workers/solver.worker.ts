@@ -50,31 +50,34 @@ function tileLetter(tile: number): string {
   return String.fromCharCode(64 + abs);
 }
 
-function rackTile(letter: string): number {
-  const upper = letter.toUpperCase();
-  if (upper === '?' || upper === '_' || upper === ' ') return 0;
-  const code = upper.charCodeAt(0) - 64;
-  return code >= 1 && code <= 26 ? code : 0;
-}
-
 function rowsToBoard(rows: string[]): number[][] {
+  // CGP-style board encoding for Wolges: uppercase letters are natural tiles
+  // (positive codes), lowercase letters are blanks (negative codes), empty = 0.
   return Array.from({ length: 15 }, (_, row) => {
-    const text = (rows[row] ?? '').toLowerCase().padEnd(15, ' ');
+    const text = (rows[row] ?? '').padEnd(15, ' ');
     return Array.from({ length: 15 }, (_, col) => {
       const ch = text[col] ?? ' ';
       const code = ch.charCodeAt(0);
-      if (ch >= 'a' && ch <= 'z') return code - 96;
+      if (ch >= 'a' && ch <= 'z') return -(code - 96);
       if (ch >= 'A' && ch <= 'Z') return code - 64;
-      if (ch === '.') return 0;
       return 0;
     });
   });
 }
 
+function rackCode(letter: string): number {
+  const upper = letter.toUpperCase();
+  if (upper === '?' || upper === '_' || upper.trim() === '') return 0;
+  const code = upper.charCodeAt(0) - 64;
+  return code >= 1 && code <= 26 ? code : 0;
+}
+
 function leftoverLetters(rackLetters: string[], placements: CandidateCell[]): string {
   const remaining = rackLetters.map(letter => letter.toUpperCase());
   for (const placement of placements) {
-    const idx = remaining.indexOf(placement.letter.toUpperCase());
+    // A blank placement consumes an unassigned blank ('?') from the rack.
+    const target = placement.isBlank ? '?' : placement.letter.toUpperCase();
+    const idx = remaining.indexOf(target);
     if (idx >= 0) remaining.splice(idx, 1);
   }
   return remaining.sort().join('');
@@ -86,7 +89,8 @@ function analyzeWithWolges(
   exchanges: number
 ): SolverCandidate[] {
   const board = rowsToBoard(rows);
-  const rack = rackLetters.map(rackTile).filter(tile => tile >= 1 && tile <= 26);
+  // Keep 0 entries: Wolges uses tile code 0 for a blank tile in the rack.
+  const rack = rackLetters.map(rackCode);
   const request = {
     rack,
     board,
@@ -118,7 +122,8 @@ function analyzeWithWolges(
       } else {
         const letter = tileLetter(value);
         if (row >= 0 && row < 15 && col >= 0 && col < 15) {
-          placements.push({ row, col, letter });
+          // Negative codes are tiles played as a blank.
+          placements.push({ row, col, letter, ...(value < 0 ? { isBlank: true } : {}) });
         }
         word += letter;
       }
@@ -184,7 +189,8 @@ interface RawSimCandidate {
 
 function simulateWithWolges(message: Extract<SolverWorkerRequest, { type: 'simulate' }>): SimulateCandidateResult[] {
   const board = rowsToBoard(message.rows);
-  const rack = message.rack.map(rackTile).filter(tile => tile >= 1 && tile <= 26);
+  // Keep 0 entries so blank tiles participate in simulation.
+  const rack = message.rack.map(rackCode);
   const simRequest = {
     shortlist: null,
     rack,

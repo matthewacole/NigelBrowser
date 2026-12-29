@@ -11,7 +11,8 @@ interface GameOverProps {
 }
 
 export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverProps) {
-  const { saveReport } = useGame();
+  const { state } = useGame();
+  const analysisEnabled = state.game.analysisEnabled !== false;
 
   return (
     <div className="modal-overlay">
@@ -36,32 +37,11 @@ export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverP
           ))}
         </div>
 
-        <div className="final-scores">
-          <h3>Final Scores</h3>
-          <table>
-            <thead>
-              <tr><th>Player</th><th>Score</th></tr>
-            </thead>
-            <tbody>
-              {winners.map(w => (
-                <tr key={w.player.id}>
-                  <td>
-                    <span className="podium-player">
-                      <CharacterTile player={w.player} mini />
-                      <span>{w.player.name}</span>
-                    </span>
-                  </td>
-                  <td>{w.finalScore}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
         <div className="gameover-actions">
-          <button className="btn btn-primary" onClick={onReview}>Review Game</button>
-          <button className="btn btn-secondary" onClick={onNewGame}>Play Again</button>
-          <button className="btn btn-secondary" onClick={saveReport}>Save Report</button>
+          {analysisEnabled && (
+            <button className="btn btn-primary" onClick={onReview}>Review Game</button>
+          )}
+          <button className={`btn ${analysisEnabled ? 'btn-secondary' : 'btn-primary'}`} onClick={onNewGame}>Play Again</button>
           <button className="btn btn-secondary" onClick={onMainMenu}>Main Menu</button>
         </div>
       </div>

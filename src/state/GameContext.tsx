@@ -24,7 +24,7 @@ interface GameContextValue {
   pass: () => void;
   forfeit: () => void;
   shuffleRack: () => void;
-  startNewGame: (players: Player[]) => void;
+  startNewGame: (players: Player[], options?: { analysisEnabled?: boolean }) => void;
   loadSavedGame: () => boolean;
   getSavedGameExists: () => boolean;
   saveCurrentGame: () => void;
@@ -93,11 +93,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const startNewGame = useCallback((players: Player[]) => {
+  const startNewGame = useCallback((players: Player[], options?: { analysisEnabled?: boolean }) => {
     debugLogger.clear();
     solverManager.cancelAll();
     pendingAnalysisRef.current = null;
-    dispatch({ type: 'NEW_GAME', players });
+    dispatch({ type: 'NEW_GAME', players, analysisEnabled: options?.analysisEnabled !== false });
   }, []);
 
   const loadSavedGameAction = useCallback((): boolean => {
@@ -114,12 +114,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const attemptPlay = useCallback((move: Move) => {
     const current = stateRef.current;
     const player = current.game.players[current.game.currentPlayerIndex];
-    if (player) {
+    if (player && current.game.analysisEnabled !== false) {
       pendingAnalysisRef.current = {
         moveIndex: current.game.moveHistory.length,
         rows: boardToRows(current.game.board),
         rackLetters: player.rack.map(t => t.letter),
       };
+    } else {
+      pendingAnalysisRef.current = null;
     }
     dispatch({ type: 'COMMIT_MOVE', move });
     if (settingsRef.current.soundEnabled && move.isBingo) {
@@ -257,11 +259,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
           debugLogger.log(turnNumber, player.name, 'AI',
             `AI chose: ${result.move.wordsFormed.join(', ')} for ${result.move.score} pts`);
 
-          pendingAnalysisRef.current = {
-            moveIndex: expectedMoveIndex,
-            rows,
-            rackLetters,
-          };
+          pendingAnalysisRef.current = snapshot.game.analysisEnabled === false
+            ? null
+            : { moveIndex: expectedMoveIndex, rows, rackLetters };
           dispatch({ type: 'COMMIT_MOVE', move: result.move });
 
           if (settingsRef.current.soundEnabled) {
@@ -299,9 +299,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   // Post-move analysis reuses the pre-move snapshot. For AI moves the solver
   // cache returns the already-computed candidates without another search.
+  // When analysis is turned off for the game, nothing is computed or shown.
   useEffect(() => {
     if (moveHistoryLength === 0) return;
     const game = stateRef.current.game;
+    if (game.analysisEnabled === false) {
+      pendingAnalysisRef.current = null;
+      return;
+    }
     const history = game.moveHistory;
     const moveIndex = moveHistoryLength - 1;
     const lastMove = history[moveIndex];

@@ -1,11 +1,13 @@
 import { useRef, useCallback, useState, useEffect, forwardRef, useImperativeHandle } from 'react';
 import type { BoardSquare } from '../../types/BoardSquare';
 import type { Tile as TileType } from '../../types/Tile';
+import { assignBlankLetter, isUnassignedBlank } from '../../types/Tile';
 import type { Move } from '../../types/Move';
 import type { HookInfo, SolverCandidate } from '../../types/AI';
 import { BOARD_SIZE } from '../../types/Constants';
 import { getBoardSquareSize } from '../../styles/board';
 import { BoardCell } from './BoardCell';
+import { BlankPicker } from './BlankPicker';
 import { validatePlacement, calculateScore } from '../../engine/GameEngine';
 import { wordValidator } from '../../engine/WordValidator';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -20,7 +22,7 @@ interface BoardGridProps {
   aiStaggerMap?: Map<string, number>;
   sidebarWidth?: number;
   padding?: number;
-  /** Touch input: tap a rack tile to select it, then tap an empty square to place it. */
+  /** Tap-to-place hint/style mode; dragging works in every mode. */
   touchMode?: boolean;
   selectedTileId?: string | null;
   onSelectRackTile?: (tile: TileType | null) => void;
@@ -38,7 +40,12 @@ export interface BoardGridHandle {
 }
 
 interface DragState {
+  /** True once the pointer is being treated as a drag (mouse/pen immediately; touch after movement threshold). */
   active: boolean;
+  /** True once the pointer has moved beyond the click/drag threshold. */
+  moved: boolean;
+  pointerId: number;
+  pointerType: string;
   tile: TileType | null;
   fromRack: boolean;
   fromRow: number;
@@ -47,10 +54,15 @@ interface DragState {
   currentCol: number;
   screenX: number;
   screenY: number;
+  startX: number;
+  startY: number;
 }
 
 const EMPTY_DRAG: DragState = {
   active: false,
+  moved: false,
+  pointerId: -1,
+  pointerType: '',
   tile: null,
   fromRack: false,
   fromRow: -1,
@@ -59,7 +71,22 @@ const EMPTY_DRAG: DragState = {
   currentCol: -1,
   screenX: 0,
   screenY: 0,
+  startX: 0,
+  startY: 0,
 };
+
+interface BlankPrompt {
+  row: number;
+  col: number;
+  tile: TileType;
+}
+
+const DRAG_THRESHOLD_MOUSE = 5;
+const DRAG_THRESHOLD_TOUCH = 8;
+
+function isPrimaryButton(e: React.PointerEvent): boolean {
+  return e.pointerType !== 'mouse' || e.button === 0;
+}
 
 export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function BoardGrid({
   board, onCommitMove, rackTiles, onRecallTiles, readOnly, onPlacedTilesChange, aiStaggerMap,
@@ -70,9 +97,11 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   const effectiveTouch = touchMode ?? responsive.isTouchDevice;
 
   const [drag, setDrag] = useState<DragState>(EMPTY_DRAG);
+  const [pointerActive, setPointerActive] = useState(false);
   const [placedTiles, setPlacedTiles] = useState<Map<string, { tile: TileType; row: number; col: number }>>(new Map());
   const [justPlacedIds, setJustPlacedIds] = useState<Set<string>>(new Set());
   const [dropFlash, setDropFlash] = useState<{ row: number; col: number; success: boolean } | null>(null);
+  const [blankPrompt, setBlankPrompt] = useState<BlankPrompt | null>(null);
   const calcCellSize = useCallback(() => {
     return getBoardSquareSize(window.innerWidth, sidebarWidth, padding);
   }, [sidebarWidth, padding]);
@@ -80,7 +109,12 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   const [cellSize, setCellSize] = useState(calcCellSize);
   const boardRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState>(EMPTY_DRAG);
+  const pendingRef = useRef<DragState | null>(null);
+  const captureRef = useRef<Element | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
   const placedRef = useRef<Map<string, { tile: TileType; row: number; col: number }>>(new Map());
+  const blankPromptRef = useRef<BlankPrompt | null>(null);
+  blankPromptRef.current = blankPrompt;
 
   useEffect(() => {
     const handleResize = () => {
@@ -95,19 +129,62 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   }, [calcCellSize]);
 
   dragRef.current = drag;
-  placedRef.current = placedTiles;
 
   useEffect(() => {
     onPlacedTilesChange?.(Array.from(placedTiles.values()).map(p => p.tile.id));
   }, [placedTiles, onPlacedTilesChange]);
 
-  // Switching input mode mid-drag should drop the in-flight drag.
   useEffect(() => {
-    if (effectiveTouch && dragRef.current.active) {
-      setDrag(EMPTY_DRAG);
-      dragRef.current = EMPTY_DRAG;
-    }
-  }, [effectiveTouch]);
+    return () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  const commitPlaced = useCallback((next: Map<string, { tile: TileType; row: number; col: number }>) => {
+    placedRef.current = next;
+    setPlacedTiles(next);
+  }, []);
+
+  const markJustPlaced = useCallback((tileId: string) => {
+    setJustPlacedIds(prev => new Set(prev).add(tileId));
+    setTimeout(() => {
+      setJustPlacedIds(prev => {
+        const next = new Set(prev);
+        next.delete(tileId);
+        return next;
+      });
+    }, 400);
+  }, []);
+
+  const flashCell = useCallback((row: number, col: number, success: boolean) => {
+    setDropFlash({ row, col, success });
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setDropFlash(null), 300);
+  }, []);
+
+  // After a real drag the browser may still dispatch a click on the tile or
+  // cell that started the gesture. Swallow only a click on that source element;
+  // a fast follow-up click elsewhere (for example a blank-picker button) runs.
+  const suppressNextClick = useCallback((source: EventTarget | null) => {
+    const sourceNode = source instanceof Node ? source : null;
+    let timer = 0;
+    const cleanup = () => {
+      window.removeEventListener('click', onClick, true);
+      window.clearTimeout(timer);
+    };
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (sourceNode && target && sourceNode !== target && !sourceNode.contains(target)) {
+        cleanup();
+        return;
+      }
+      event.stopPropagation();
+      event.preventDefault();
+      cleanup();
+    };
+    window.addEventListener('click', onClick, true);
+    timer = window.setTimeout(cleanup, 250);
+  }, []);
 
   const getBoardCell = useCallback((clientX: number, clientY: number): { row: number; col: number } | null => {
     const el = boardRef.current;
@@ -127,139 +204,216 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     return placedRef.current.has(`${row},${col}`);
   }, [board]);
 
-  const handleRackPointerDown = useCallback((tile: TileType, e: React.PointerEvent) => {
-    if (readOnly || effectiveTouch) return;
-    e.preventDefault();
+  const releaseCapture = useCallback(() => {
+    const el = captureRef.current as (Element & { releasePointerCapture?: (id: number) => void }) | null;
+    const id = pendingRef.current?.pointerId ?? dragRef.current.pointerId;
+    if (el && id !== undefined && id >= 0) {
+      try { el.releasePointerCapture?.(id); } catch { /* already released */ }
+    }
+    captureRef.current = null;
+  }, []);
+
+  const beginPointer = useCallback((
+    tile: TileType,
+    fromRack: boolean,
+    fromRow: number,
+    fromCol: number,
+    e: React.PointerEvent
+  ) => {
+    if (readOnly || blankPromptRef.current || !isPrimaryButton(e)) return;
     const cell = getBoardCell(e.clientX, e.clientY);
-    const newDrag: DragState = {
-      active: true,
+    const base: DragState = {
+      active: false,
+      moved: false,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType || 'mouse',
       tile,
-      fromRack: true,
-      fromRow: -1,
-      fromCol: -1,
+      fromRack,
+      fromRow,
+      fromCol,
       currentRow: cell?.row ?? -1,
       currentCol: cell?.col ?? -1,
       screenX: e.clientX,
       screenY: e.clientY,
+      startX: e.clientX,
+      startY: e.clientY,
     };
-    setDrag(newDrag);
-    dragRef.current = newDrag;
-  }, [readOnly, effectiveTouch, getBoardCell]);
+    try {
+      const target = e.currentTarget as Element & { setPointerCapture?: (id: number) => void };
+      target.setPointerCapture?.(e.pointerId);
+      captureRef.current = e.currentTarget as Element;
+    } catch {
+      captureRef.current = null;
+    }
+    // Mouse and pen start a visual drag immediately; touch waits for movement
+    // so a plain tap still selects a rack tile or recalls a staged tile.
+    if (base.pointerType !== 'touch') {
+      base.active = true;
+      dragRef.current = base;
+      setDrag(base);
+      pendingRef.current = null;
+    } else {
+      pendingRef.current = base;
+    }
+    setPointerActive(true);
+  }, [readOnly, getBoardCell]);
+
+  const handleRackPointerDown = useCallback((tile: TileType, e: React.PointerEvent) => {
+    beginPointer(tile, true, -1, -1, e);
+  }, [beginPointer]);
 
   const handleBoardPointerDown = useCallback((row: number, col: number, e: React.PointerEvent) => {
-    if (readOnly || effectiveTouch) return;
-    const key = `${row},${col}`;
-    const placed = placedRef.current.get(key);
+    if (readOnly) return;
+    const placed = placedRef.current.get(`${row},${col}`);
     if (!placed) return;
-    e.preventDefault();
-    const newDrag: DragState = {
-      active: true,
-      tile: placed.tile,
-      fromRack: false,
-      fromRow: row,
-      fromCol: col,
-      currentRow: row,
-      currentCol: col,
-      screenX: e.clientX,
-      screenY: e.clientY,
-    };
-    setDrag(newDrag);
-    dragRef.current = newDrag;
-  }, [readOnly, effectiveTouch]);
+    beginPointer(placed.tile, false, row, col, e);
+  }, [readOnly, beginPointer]);
 
+  const stageTile = useCallback((row: number, col: number, tile: TileType) => {
+    const next = new Map(placedRef.current);
+    next.set(`${row},${col}`, { tile, row, col });
+    commitPlaced(next);
+    markJustPlaced(tile.id);
+  }, [commitPlaced, markJustPlaced]);
+
+  const handleDrop = useCallback((d: DragState, clientX: number, clientY: number) => {
+    const tile = d.tile;
+    if (!tile) return;
+    const cell = getBoardCell(clientX, clientY);
+
+    if (cell && !isBoardSquareOccupied(cell.row, cell.col)) {
+      if (d.fromRack) {
+        if (isUnassignedBlank(tile)) {
+          // Let the player choose the blank's letter before staging it.
+          setBlankPrompt({ row: cell.row, col: cell.col, tile });
+          onSelectRackTile?.(null);
+          return;
+        }
+        stageTile(cell.row, cell.col, tile);
+        flashCell(cell.row, cell.col, true);
+        onSelectRackTile?.(null);
+      } else {
+        const fromKey = `${d.fromRow},${d.fromCol}`;
+        const next = new Map(placedRef.current);
+        const moved = next.get(fromKey);
+        next.delete(fromKey);
+        next.set(`${cell.row},${cell.col}`, { tile: moved?.tile ?? tile, row: cell.row, col: cell.col });
+        commitPlaced(next);
+        flashCell(cell.row, cell.col, true);
+      }
+      return;
+    }
+
+    if (!d.fromRack && cell === null) {
+      const fromKey = `${d.fromRow},${d.fromCol}`;
+      const removed = placedRef.current.get(fromKey);
+      if (removed) {
+        const next = new Map(placedRef.current);
+        next.delete(fromKey);
+        commitPlaced(next);
+        markJustPlaced(removed.tile.id);
+        onRecallTiles([removed]);
+      }
+      flashCell(d.fromRow, d.fromCol, false);
+      return;
+    }
+
+    if (cell && isBoardSquareOccupied(cell.row, cell.col)) {
+      flashCell(cell.row, cell.col, false);
+    }
+  }, [commitPlaced, flashCell, getBoardCell, isBoardSquareOccupied, markJustPlaced, onRecallTiles, onSelectRackTile, stageTile]);
+
+  // One set of window listeners handles mouse, pen and touch pointers while a
+  // gesture is in progress. Pointer capture keeps events flowing when the
+  // pointer leaves the originating tile or the board.
   useEffect(() => {
-    if (!drag.active) return;
+    if (!pointerActive) return;
 
-    const handleMove = (e: PointerEvent) => {
+    const onPointerMove = (e: PointerEvent) => {
+      const pending = pendingRef.current;
+      const current = dragRef.current;
+      const trackedId = pending ? pending.pointerId : current.pointerId;
+      if (trackedId >= 0 && e.pointerId !== trackedId) return;
+
+      if (pending) {
+        const distance = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+        const threshold = pending.pointerType === 'touch' ? DRAG_THRESHOLD_TOUCH : DRAG_THRESHOLD_MOUSE;
+        if (distance < threshold) return;
+        const cell = getBoardCell(e.clientX, e.clientY);
+        const next: DragState = {
+          ...pending,
+          active: true,
+          moved: true,
+          currentRow: cell?.row ?? -1,
+          currentCol: cell?.col ?? -1,
+          screenX: e.clientX,
+          screenY: e.clientY,
+        };
+        pendingRef.current = null;
+        dragRef.current = next;
+        setDrag(next);
+        return;
+      }
+
+      if (!current.active) return;
+      const distance = Math.hypot(e.clientX - current.startX, e.clientY - current.startY);
+      const threshold = current.pointerType === 'touch' ? DRAG_THRESHOLD_TOUCH : DRAG_THRESHOLD_MOUSE;
       const cell = getBoardCell(e.clientX, e.clientY);
-      setDrag(prev => ({
-        ...prev,
+      const next: DragState = {
+        ...current,
+        moved: current.moved || distance >= threshold,
         currentRow: cell?.row ?? -1,
         currentCol: cell?.col ?? -1,
         screenX: e.clientX,
         screenY: e.clientY,
-      }));
+      };
+      dragRef.current = next;
+      setDrag(next);
     };
 
-    const handleUp = (e: PointerEvent) => {
-      const d = dragRef.current;
-      if (!d.active || !d.tile) {
-        setDrag(EMPTY_DRAG);
-        dragRef.current = EMPTY_DRAG;
+    const finishPointer = (e: PointerEvent, cancelled: boolean) => {
+      const pending = pendingRef.current;
+      const current = dragRef.current;
+      const trackedId = pending ? pending.pointerId : current.pointerId;
+      if (trackedId >= 0 && e.pointerId !== trackedId) return;
+
+      const source = captureRef.current ?? e.target;
+      releaseCapture();
+      pendingRef.current = null;
+      dragRef.current = EMPTY_DRAG;
+      setDrag(EMPTY_DRAG);
+      setPointerActive(false);
+
+      if (cancelled || !current.active || !current.moved) {
+        // A plain tap or mouse click: let the normal click handler run
+        // (rack select / tap-to-place / recall a staged tile).
         return;
       }
-
-      const cell = getBoardCell(e.clientX, e.clientY);
-
-      if (cell && !isBoardSquareOccupied(cell.row, cell.col)) {
-        if (d.fromRack) {
-          setPlacedTiles(prev => {
-            const next = new Map(prev);
-            next.set(`${cell.row},${cell.col}`, { tile: d.tile!, row: cell.row, col: cell.col });
-            placedRef.current = next;
-            return next;
-          });
-          setJustPlacedIds(prev => new Set(prev).add(d.tile!.id));
-          setTimeout(() => {
-            setJustPlacedIds(prev => {
-              const next = new Set(prev);
-              next.delete(d.tile!.id);
-              return next;
-            });
-          }, 400);
-        } else {
-          setPlacedTiles(prev => {
-            const next = new Map(prev);
-            next.delete(`${d.fromRow},${d.fromCol}`);
-            next.set(`${cell.row},${cell.col}`, { tile: d.tile!, row: cell.row, col: cell.col });
-            placedRef.current = next;
-            return next;
-          });
-        }
-        setDropFlash({ row: cell.row, col: cell.col, success: true });
-        setTimeout(() => setDropFlash(null), 300);
-      } else if (!d.fromRack && cell === null) {
-        setPlacedTiles(prev => {
-          const next = new Map(prev);
-          const removed = next.get(`${d.fromRow},${d.fromCol}`);
-          if (removed) {
-            next.delete(`${d.fromRow},${d.fromCol}`);
-            placedRef.current = next;
-            onRecallTiles([removed]);
-          }
-          return next;
-        });
-        setDropFlash({ row: d.fromRow, col: d.fromCol, success: false });
-        setTimeout(() => setDropFlash(null), 300);
-      } else if (cell && isBoardSquareOccupied(cell.row, cell.col)) {
-        setDropFlash({ row: cell.row, col: cell.col, success: false });
-        setTimeout(() => setDropFlash(null), 300);
-      }
-
-      setDrag(EMPTY_DRAG);
-      dragRef.current = EMPTY_DRAG;
+      suppressNextClick(source);
+      handleDrop(current, e.clientX, e.clientY);
     };
 
-    const handleCancel = () => {
-      setDrag(EMPTY_DRAG);
+    const onPointerUp = (e: PointerEvent) => finishPointer(e, false);
+    const onPointerCancel = (e: PointerEvent) => finishPointer(e, true);
+    const onWindowBlur = () => {
+      releaseCapture();
+      pendingRef.current = null;
       dragRef.current = EMPTY_DRAG;
+      setDrag(EMPTY_DRAG);
+      setPointerActive(false);
     };
 
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-    window.addEventListener('pointercancel', handleCancel);
-
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-      window.removeEventListener('pointercancel', handleCancel);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [drag.active, getBoardCell, isBoardSquareOccupied, onRecallTiles]);
-
-  const flashCell = useCallback((row: number, col: number, success: boolean) => {
-    setDropFlash({ row, col, success });
-    setTimeout(() => setDropFlash(null), 300);
-  }, []);
+  }, [pointerActive, getBoardCell, handleDrop, releaseCapture, suppressNextClick]);
 
   const handleCellClick = useCallback((row: number, col: number) => {
     if (readOnly) return;
@@ -268,40 +422,45 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
 
     // Tapping/clicking a staged tile returns it to the rack.
     if (placed) {
-      setPlacedTiles(prev => {
-        const next = new Map(prev);
-        next.delete(key);
-        placedRef.current = next;
-        return next;
-      });
+      const next = new Map(placedRef.current);
+      next.delete(key);
+      commitPlaced(next);
       onRecallTiles([placed]);
       return;
     }
 
-    if (!effectiveTouch) return;
+    // Tap or click an empty square while a rack tile is selected to stage it.
     if (!selectedTileId || board[row][col].tile !== null) return;
-
     const tile = rackTiles.find(t => t.id === selectedTileId);
     if (!tile) return;
 
-    setPlacedTiles(prev => {
-      if (prev.has(key)) return prev;
-      const next = new Map(prev);
-      next.set(key, { tile, row, col });
-      placedRef.current = next;
-      return next;
-    });
-    setJustPlacedIds(prev => new Set(prev).add(tile.id));
-    setTimeout(() => {
-      setJustPlacedIds(prev => {
-        const next = new Set(prev);
-        next.delete(tile.id);
-        return next;
-      });
-    }, 400);
+    if (isUnassignedBlank(tile)) {
+      setBlankPrompt({ row, col, tile });
+      return;
+    }
+
+    stageTile(row, col, tile);
     flashCell(row, col, true);
     onSelectRackTile?.(null);
-  }, [readOnly, effectiveTouch, selectedTileId, rackTiles, board, onRecallTiles, onSelectRackTile, flashCell]);
+  }, [readOnly, selectedTileId, rackTiles, board, commitPlaced, onRecallTiles, onSelectRackTile, stageTile, flashCell]);
+
+  const handleBlankPick = useCallback((letter: string) => {
+    const prompt = blankPromptRef.current;
+    if (!prompt) return;
+    const assigned = assignBlankLetter(prompt.tile, letter);
+    const next = new Map(placedRef.current);
+    next.set(`${prompt.row},${prompt.col}`, { tile: assigned, row: prompt.row, col: prompt.col });
+    commitPlaced(next);
+    markJustPlaced(assigned.id);
+    flashCell(prompt.row, prompt.col, true);
+    setBlankPrompt(null);
+    onSelectRackTile?.(null);
+  }, [commitPlaced, markJustPlaced, flashCell, onSelectRackTile]);
+
+  const handleBlankCancel = useCallback(() => {
+    setBlankPrompt(null);
+    onSelectRackTile?.(null);
+  }, [onSelectRackTile]);
 
   const getPreviewState = useCallback(() => {
     const placed = Array.from(placedRef.current.values());
@@ -359,18 +518,19 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       tileCount: tiles.length,
     };
     onCommitMove(move);
-    setPlacedTiles(new Map());
-    placedRef.current = new Map();
+    commitPlaced(new Map());
+    setJustPlacedIds(new Set());
     onSelectRackTile?.(null);
-  }, [preview, board, onCommitMove, onSelectRackTile]);
+  }, [preview, board, onCommitMove, onSelectRackTile, commitPlaced]);
 
   const handleRecall = useCallback(() => {
     const tiles = Array.from(placedRef.current.values());
     onRecallTiles(tiles.map(t => ({ tile: t.tile, row: t.row, col: t.col })));
-    setPlacedTiles(new Map());
-    placedRef.current = new Map();
+    commitPlaced(new Map());
+    setJustPlacedIds(new Set());
+    setBlankPrompt(null);
     onSelectRackTile?.(null);
-  }, [onRecallTiles, onSelectRackTile]);
+  }, [onRecallTiles, onSelectRackTile, commitPlaced]);
 
   useImperativeHandle(ref, () => ({
     handleRackPointerDown,
@@ -390,12 +550,18 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     hookSet.add(`${hook.row},${hook.col}`);
   }
 
-  const dragTile = drag.active && !effectiveTouch ? (
+  const showDragGhost = drag.active && drag.moved && drag.tile;
+  const ghostTop = drag.pointerType === 'touch'
+    ? drag.screenY - cellSize * 1.4
+    : drag.screenY - cellSize / 2;
+  const ghostBlank = showDragGhost && drag.tile!.isBlank;
+  const ghostUnassigned = ghostBlank && isUnassignedBlank(drag.tile!);
+  const ghostTile = showDragGhost ? (
     <div
-      className="drag-preview tile"
+      className={`drag-preview tile ${ghostBlank ? 'tile-blank' : ''} ${ghostUnassigned ? 'tile-blank-unassigned' : ''}`}
       style={{
         left: drag.screenX - cellSize / 2,
-        top: drag.screenY - cellSize / 2,
+        top: ghostTop,
         width: cellSize,
         height: cellSize,
         position: 'fixed',
@@ -403,8 +569,8 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         zIndex: 999,
       }}
     >
-      <span className="tile-letter">{drag.tile!.letter}</span>
-      <span className="tile-score">{drag.tile!.score}</span>
+      <span className="tile-letter">{ghostUnassigned ? '★' : ghostBlank ? drag.tile!.letter.toLowerCase() : drag.tile!.letter}</span>
+      {!ghostBlank && <span className="tile-score">{drag.tile!.score}</span>}
     </div>
   ) : null;
 
@@ -416,7 +582,8 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     <div
       className="board-grid-wrapper"
       data-input-mode={effectiveTouch ? 'touch' : 'drag'}
-      onContextMenu={e => { if (effectiveTouch) e.preventDefault(); }}
+      data-dragging={drag.active && drag.moved ? 'true' : undefined}
+      onContextMenu={e => e.preventDefault()}
       style={{ position: 'relative', marginBottom: readOnly ? 0 : undefined }}
     >
       <div
@@ -438,7 +605,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
             const isJustPlaced = placed && justPlacedIds.has(placed.tile.id);
             const showFlash: { row: number; col: number; success: boolean } | null = dropFlash !== null && dropFlash.row === ri && dropFlash.col === ci ? dropFlash : null;
             const staggerDelay = aiStaggerMap?.get(`${ri},${ci}`);
-            const isTapTarget = effectiveTouch && !readOnly && !!selectedTileId && !placed && square.tile === null;
+            const isTapTarget = !readOnly && !!selectedTileId && !placed && square.tile === null;
 
             return (
               <BoardCell
@@ -451,20 +618,20 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
                 tileJustPlaced={isJustPlaced}
                 tileStaggerDelay={staggerDelay}
                 dropFlash={showFlash}
-                isDropTarget={drag.active && !effectiveTouch && drag.currentRow === ri && drag.currentCol === ci}
+                isDropTarget={drag.active && drag.moved && drag.currentRow === ri && drag.currentCol === ci}
                 dropValid={!isBoardSquareOccupied(ri, ci)}
                 isTapTarget={isTapTarget}
                 hintLetter={hintMap.get(`${ri},${ci}`) ?? null}
                 isHookTarget={hookSet.has(`${ri},${ci}`) && !placed && square.tile === null}
                 onClick={() => handleCellClick(ri, ci)}
-                onPointerDown={effectiveTouch ? undefined : (e) => handleBoardPointerDown(ri, ci, e)}
+                onPointerDown={(e) => handleBoardPointerDown(ri, ci, e)}
               />
             );
           })
         )}
       </div>
 
-      {dragTile}
+      {ghostTile}
 
       {!readOnly && preview ? (
         <div className={`preview-bar ${preview.valid ? 'valid' : 'invalid'}`}>
@@ -492,6 +659,10 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
             Recall
           </button>
         </div>
+      )}
+
+      {blankPrompt && (
+        <BlankPicker onPick={handleBlankPick} onCancel={handleBlankCancel} />
       )}
     </div>
   );

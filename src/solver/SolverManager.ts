@@ -11,6 +11,7 @@ import type {
 } from './protocol';
 import { fetchWordListText, readNodeWordListText } from './wordList';
 import { computeLeaveValue, getLeftoverLetters } from '../ai/leave';
+import { boardToRows } from '../utils/boardRows';
 
 export interface SolveOptions {
   /** Optional caller tag used by cancel(). */
@@ -197,7 +198,8 @@ export class SolverManager {
       if (cached) return cached;
     }
 
-    const normalizedRows = rows.map(row => row.padEnd(15, ' ').slice(0, 15).toLowerCase());
+    // Preserve case: uppercase = natural tile, lowercase = blank on the board.
+    const normalizedRows = rows.map(row => row.padEnd(15, ' ').slice(0, 15));
     const normalizedRack = rackLetters.map(letter => letter.toLowerCase());
 
     if (this.engine) {
@@ -237,7 +239,8 @@ export class SolverManager {
     },
   ): Promise<SimulateCandidateResult[]> {
     if (this.engine || !this.worker || plays.length === 0) return [];
-    const normalizedRows = rows.map(row => row.padEnd(15, ' ').slice(0, 15).toLowerCase());
+    // Preserve case so the worker can encode blanks as lowercase/negative codes.
+    const normalizedRows = rows.map(row => row.padEnd(15, ' ').slice(0, 15));
     const normalizedRack = rackLetters.map(letter => letter.toLowerCase());
     const result = await this.request<SimulateCandidateResult[] | typeof CANCELLED>(
       {
@@ -287,15 +290,7 @@ export class SolverManager {
   }
 
   async hooks(board: BoardSquare[][]): Promise<HookInfo[]> {
-    const rows: string[] = [];
-    for (let y = 0; y < 15; y++) {
-      let row = '';
-      for (let x = 0; x < 15; x++) {
-        row += board[y]?.[x]?.tile?.letter.toLowerCase() ?? ' ';
-      }
-      rows.push(row);
-    }
-    return this.hooksRows(rows);
+    return this.hooksRows(boardToRows(board));
   }
 
   async solve(
@@ -303,15 +298,7 @@ export class SolverManager {
     rack: Pick<Tile, 'letter'>[],
     options: SolveOptions = {}
   ): Promise<SolverCandidate[]> {
-    const rows: string[] = [];
-    for (let y = 0; y < 15; y++) {
-      let row = '';
-      for (let x = 0; x < 15; x++) {
-        row += board[y]?.[x]?.tile?.letter.toLowerCase() ?? ' ';
-      }
-      rows.push(row);
-    }
-    return this.solveRows(rows, rack.map(tile => tile.letter), options);
+    return this.solveRows(boardToRows(board), rack.map(tile => tile.letter), options);
   }
 
   async analyzeMoves(board: BoardSquare[][], rack: Pick<Tile, 'letter'>[]): Promise<AnalyzedMove[]> {

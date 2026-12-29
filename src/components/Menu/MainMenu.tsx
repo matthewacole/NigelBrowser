@@ -39,8 +39,8 @@ export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
     setHasSave(getSavedGameExists());
   }, [getSavedGameExists]);
 
-  const handleNewGame = (players: Player[]) => {
-    startNewGame(players);
+  const handleNewGame = (players: Player[], options?: { analysisEnabled?: boolean }) => {
+    startNewGame(players, options);
     setShowSetup(false);
   };
 

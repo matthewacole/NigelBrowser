@@ -23,13 +23,15 @@ export function tileScore(letter: string): number {
 
 export function letterKeepValue(letter: string): number {
   const upper = letter.toUpperCase();
+  // A blank is the most flexible tile on the rack; value keeping it highly.
+  if (upper === '?' || upper === '_' || upper === '') return 22;
   return (LETTER_KEEP_BONUS[upper] ?? 0) + tileScore(upper) * 0.15;
 }
 
 export function getLeftoverLetters(rackLetters: string[], candidate: SolverCandidate): string[] {
   const remaining = rackLetters.map(letter => letter.toUpperCase());
   for (const placement of candidate.placements) {
-    const letter = placement.letter.toUpperCase();
+    const letter = placement.isBlank ? '?' : placement.letter.toUpperCase();
     const idx = remaining.indexOf(letter);
     if (idx >= 0) remaining.splice(idx, 1);
   }
@@ -51,8 +53,9 @@ export function computeLeaveValue(leftoverLetters: string[], bagCount: number): 
 
   if (leftoverLetters.length === 0) return 0;
 
-  const vowels = leftoverLetters.filter(letter => VOWELS.has(letter)).length;
-  const consonants = leftoverLetters.length - vowels;
+  const nonBlanks = leftoverLetters.filter(letter => letter !== '?');
+  const vowels = nonBlanks.filter(letter => VOWELS.has(letter)).length;
+  const consonants = nonBlanks.length - vowels;
   let balance = 0;
 
   if (vowels === 0) balance -= 2.2;

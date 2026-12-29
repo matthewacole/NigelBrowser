@@ -100,3 +100,25 @@
   font-weight: 700;
   opacity: 0.8;
 }
+
+/* Blank tiles: unassigned blanks show a star; played blanks show their chosen
+   letter in lower case (CGP blank convention) and score no points. */
+.tile.tile-blank {
+  background: linear-gradient(150deg, #f3ead2, #cdbf9f);
+  color: #5b4a2b;
+  border: 1px solid rgba(120, 95, 50, 0.45);
+}
+
+.tile.tile-blank .tile-letter {
+  font-style: italic;
+  font-weight: 800;
+}
+
+.tile.tile-blank.tile-blank-unassigned {
+  color: #b45309;
+  border: 1px dashed rgba(180, 83, 9, 0.7);
+}
+
+.tile.tile-blank.tile-blank-unassigned:hover {
+  transform: translateY(-2px);
+}

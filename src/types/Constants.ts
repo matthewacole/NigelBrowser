@@ -1,6 +1,8 @@
 export const BOARD_SIZE = 15;
 export const RACK_SIZE = 7;
-export const TOTAL_TILES = 98;
+/** 98 letter tiles + 2 blank tiles. */
+export const TOTAL_TILES = 100;
+export const BLANK_LETTER = '?';
 export const BINGO_BONUS = 50;
 export const MAX_PLAYERS = 4;
 /** Consecutive scoreless turns per player before the game is drawn to a close. */
@@ -74,6 +76,7 @@ export const TILE_DISTRIBUTION: Record<string, { count: number; score: number }>
   S: { count: 4, score: 1 },  T: { count: 6, score: 1 },  U: { count: 4, score: 1 },
   V: { count: 2, score: 4 },  W: { count: 2, score: 4 },  X: { count: 1, score: 8 },
   Y: { count: 2, score: 4 },  Z: { count: 1, score: 10 },
+  '?': { count: 2, score: 0 },
 };
 
-export const ALL_LETTERS = Object.keys(TILE_DISTRIBUTION);
+export const ALL_LETTERS = Object.keys(TILE_DISTRIBUTION).filter(letter => letter !== BLANK_LETTER);

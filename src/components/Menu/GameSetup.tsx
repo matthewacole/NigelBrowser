@@ -10,7 +10,7 @@ import {
 import { NigelLogo } from '../NigelLogo/NigelLogo';
 
 interface GameSetupProps {
-  onStart: (players: Player[]) => void;
+  onStart: (players: Player[], options?: { analysisEnabled?: boolean }) => void;
   onCancel: () => void;
 }
 
@@ -43,6 +43,7 @@ function makeBotPlayer(botId: BotId): SetupPlayer {
 
 export function GameSetup({ onStart, onCancel }: GameSetupProps) {
   const [playerCount, setPlayerCount] = useState(2);
+  const [analysisEnabled, setAnalysisEnabled] = useState(true);
   const [players, setPlayers] = useState<SetupPlayer[]>(() => [
     { type: 'human', name: 'You', botId: null, backstoryIndex: -1 },
     makeBotPlayer('nigel'),
@@ -120,7 +121,7 @@ export function GameSetup({ onStart, onCancel }: GameSetupProps) {
         built.push(createPlayer(config.name.trim() || `Player ${i + 1}`, 'human'));
       }
     }
-    onStart(built);
+    onStart(built, { analysisEnabled });
   };
 
   return (
@@ -256,6 +257,22 @@ export function GameSetup({ onStart, onCancel }: GameSetupProps) {
             </div>
           );
         })}
+
+        <label className="setup-analysis-toggle">
+          <input
+            type="checkbox"
+            checked={analysisEnabled}
+            onChange={event => setAnalysisEnabled(event.target.checked)}
+          />
+          <span className="setup-analysis-text">
+            <strong>Analysis &amp; hints</strong>
+            <small>
+              {analysisEnabled
+                ? 'Show best moves, move feedback and the post-game review.'
+                : 'Off — no best moves, hints, move feedback or post-game analysis for this game.'}
+            </small>
+          </span>
+        </label>
 
         <div className="setup-actions">
           <button type="button" className="btn btn-primary start-btn" onClick={handleStart}>

@@ -644,8 +644,12 @@ export function generateReport(
   const turns = buildTurns(gameState);
   const playerCards = buildPlayerCards(gameState);
   const stats = buildStats(turns);
-  const analyses = buildAnalysisMap(gameState.moveHistory, turnAnalyses);
+  const analysisOn = gameState.analysisEnabled !== false;
+  const analyses = analysisOn ? buildAnalysisMap(gameState.moveHistory, turnAnalyses) : {};
   const insights = buildInsights(gameState, analyses, turns);
+  const analysisSection = analysisOn
+    ? `${renderMoveReview(insights)}\n  ${renderPerformance(insights)}`
+    : '<section class="content-section"><p class="reveal" style="color: var(--muted); font-size: 13px;">Analysis and hints were turned off for this game. No engine best plays were computed.</p></section>';
   const reviewMap: Record<string, { grade: string; gradeLabel: string; winLoss: number; bestWord: string; bestScore: number }> = {};
   for (const review of insights.reviews) {
     reviewMap[String(review.index)] = {
@@ -1166,15 +1170,15 @@ export function generateReport(
           <button type="button" class="nav-btn" onclick="prevTurn()"${navDisabled}>&larr;</button>
           <button type="button" class="nav-btn" onclick="nextTurn()"${navDisabled}>&rarr;</button>
           <button type="button" class="nav-btn" onclick="jumpToLast()"${navDisabled}>Last Move</button>
-          <button type="button" class="nav-btn" onclick="toggleAnalysis()" id="analysisToggleBtn">&#128269; Show Analysis</button>
+          ${analysisOn ? '<button type="button" class="nav-btn" onclick="toggleAnalysis()" id="analysisToggleBtn">&#128269; Show Analysis</button>' : ''}
         </div>
-        <div id="analysisPopup" class="analysis-popup">
+        ${analysisOn ? `<div id="analysisPopup" class="analysis-popup">
           <div class="analysis-popup-header">
             <span class="analysis-popup-title">Play Analysis</span>
             <span class="analysis-close" onclick="closeAnalysis()">&#10005;</span>
           </div>
           <div id="analysisContent"></div>
-        </div>
+        </div>` : ''}
       </div>
 
       <div>
@@ -1195,8 +1199,7 @@ export function generateReport(
     </div>
   </section>
 
-  ${renderMoveReview(insights)}
-  ${renderPerformance(insights)}
+  ${analysisSection}
 
   ${debugLogger.generateHTML()}
 
