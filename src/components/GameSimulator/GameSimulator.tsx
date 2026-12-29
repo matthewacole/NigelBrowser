@@ -11,6 +11,7 @@ import {
   playerSkillLabel,
 } from '../../types/Player';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 
 interface GameSimulatorProps {
   onBack: () => void;
@@ -181,6 +182,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
       <div className="simulator">
         <div className="sim-header">
           <button className="btn btn-ghost" onClick={onBack}>← Back</button>
+          <NigelLogo size="sm" className="sim-header-logo" />
           <h2>AI vs AI Simulator</h2>
         </div>
 
@@ -278,6 +280,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     <div className="simulator">
       <div className="sim-header">
         <button className="btn btn-ghost" onClick={handleAbort}>← Back</button>
+        <NigelLogo size="sm" className="sim-header-logo" />
         <h2>AI vs AI Simulator</h2>
         <span className="sim-turn-counter">Turn {turnRecords.length}</span>
       </div>

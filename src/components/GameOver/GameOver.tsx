@@ -1,6 +1,7 @@
 import type { Player } from '../../types/Player';
 import { useGame } from '../../state/GameContext';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 
 interface GameOverProps {
   winners: { player: Player; finalScore: number }[];
@@ -15,6 +16,9 @@ export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverP
   return (
     <div className="modal-overlay">
       <div className="modal game-over">
+        <div className="game-over-logo">
+          <NigelLogo size="md" />
+        </div>
         <h2>Game Over</h2>
 
         <div className="podium">

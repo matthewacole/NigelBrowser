@@ -5,6 +5,7 @@ import { wordValidator } from '../../engine/WordValidator';
 import { lookupDefinition, normalizeDefinitionWord, type DefinitionResult } from '../../services/definitionService';
 import { FallingTiles } from './FallingTiles';
 import { Settings } from '../Settings/Settings';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 import type { Player } from '../../types/Player';
 
 const TAGLINES = [
@@ -57,7 +58,7 @@ export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
 
       <div className="menu-content">
         <div className="menu-logo">
-          <h1>Nigel</h1>
+          <NigelLogo size="xl" className="menu-nigel-logo" />
           <p className="tagline">{tagline}</p>
         </div>
 

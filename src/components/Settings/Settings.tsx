@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useSettings } from '../../state/SettingsContext';
 import { DebugPanel } from '../DebugPanel';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 
 const APP_VERSION = 'Nigel Browser v0.9.0-beta';
 
@@ -69,7 +70,10 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
       <div className="modal settings-modal" onClick={e => e.stopPropagation()}>
         {showThanks ? (
           <div className="thanks-page">
-            <h2>Thanks &amp; Credits</h2>
+            <div className="settings-title-row">
+              <NigelLogo size="sm" />
+              <h2>Thanks &amp; Credits</h2>
+            </div>
             <p className="thanks-intro">
               Nigel Browser is built on the work of these projects and people.
             </p>
@@ -96,7 +100,10 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
           </div>
         ) : (
           <>
-            <h2>Settings</h2>
+            <div className="settings-title-row">
+              <NigelLogo size="sm" />
+              <h2>Settings</h2>
+            </div>
 
             <div className="settings-group">
               <label className="setting-row">

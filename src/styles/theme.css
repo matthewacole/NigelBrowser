@@ -106,6 +106,88 @@ html {
   color: var(--accent-red);
 }
 
+/* ========== Nigel tile logo (shared wordmark) ========== */
+
+.nigel-logo {
+  --logo-tile: 30px;
+  --logo-font: 15px;
+  --logo-score: 7px;
+  --logo-radius: 6px;
+  --logo-gap: 5px;
+  --logo-lift: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--logo-gap);
+  line-height: 1;
+  vertical-align: middle;
+  flex: none;
+}
+
+.nigel-logo-tile {
+  position: relative;
+  width: var(--logo-tile);
+  height: var(--logo-tile);
+  border-radius: var(--logo-radius);
+  background: linear-gradient(150deg, #fbf5e6, #d9cfb8);
+  color: #22223a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: var(--logo-font);
+  letter-spacing: -0.02em;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  flex: none;
+}
+
+.nigel-logo-tile small {
+  position: absolute;
+  right: calc(var(--logo-tile) * 0.1);
+  bottom: calc(var(--logo-tile) * 0.04);
+  font-size: var(--logo-score);
+  font-weight: 700;
+  opacity: 0.65;
+  line-height: 1;
+}
+
+.nigel-logo-tile:nth-child(1) { transform: rotate(-6deg) translateY(var(--logo-lift)); }
+.nigel-logo-tile:nth-child(2) { transform: rotate(4deg) translateY(calc(var(--logo-lift) * -1)); }
+.nigel-logo-tile:nth-child(3) { transform: rotate(-3deg) translateY(calc(var(--logo-lift) * 0.5)); }
+.nigel-logo-tile:nth-child(4) { transform: rotate(5deg) translateY(calc(var(--logo-lift) * -0.5)); }
+.nigel-logo-tile:nth-child(5) { transform: rotate(-4deg) translateY(var(--logo-lift)); }
+
+.nigel-logo-sm {
+  --logo-tile: 24px;
+  --logo-font: 12px;
+  --logo-score: 6px;
+  --logo-radius: 5px;
+  --logo-gap: 4px;
+  --logo-lift: 1px;
+}
+
+.nigel-logo-lg {
+  --logo-tile: 48px;
+  --logo-font: 24px;
+  --logo-score: 9px;
+  --logo-radius: 9px;
+  --logo-gap: 7px;
+  --logo-lift: 3px;
+}
+
+.nigel-logo-lg .nigel-logo-tile,
+.nigel-logo-xl .nigel-logo-tile {
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.nigel-logo-xl {
+  --logo-tile: 64px;
+  --logo-font: 31px;
+  --logo-score: 11px;
+  --logo-radius: 12px;
+  --logo-gap: 9px;
+  --logo-lift: 4px;
+}
+
 .loading-spinner {
   width: 40px;
   height: 40px;
@@ -249,6 +331,13 @@ html {
   align-items: center;
   gap: 32px;
   z-index: 1;
+}
+
+.menu-logo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
 }
 
 .menu-logo h1 {
@@ -2425,41 +2514,9 @@ button,
   margin-bottom: 18px;
 }
 
-.game-setup-modal .brand-tiles {
-  display: inline-flex;
-  gap: 5px;
+.game-setup-modal .setup-logo {
   margin-bottom: 10px;
 }
-
-.game-setup-modal .mini-tile {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  background: linear-gradient(150deg, #fbf5e6, #d9cfb8);
-  color: #22223a;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  font-size: 15px;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.75);
-}
-
-.game-setup-modal .mini-tile small {
-  position: absolute;
-  right: 3px;
-  bottom: 1px;
-  font-size: 7px;
-  font-weight: 700;
-  opacity: 0.65;
-}
-
-.game-setup-modal .mini-tile:nth-child(1) { transform: rotate(-6deg) translateY(2px); }
-.game-setup-modal .mini-tile:nth-child(2) { transform: rotate(4deg) translateY(-2px); }
-.game-setup-modal .mini-tile:nth-child(3) { transform: rotate(-3deg) translateY(1px); }
-.game-setup-modal .mini-tile:nth-child(4) { transform: rotate(5deg) translateY(-1px); }
-.game-setup-modal .mini-tile:nth-child(5) { transform: rotate(-4deg) translateY(2px); }
 
 .game-setup-modal .modal-head h2 {
   font-size: 28px;
@@ -2773,7 +2830,7 @@ button,
 @media (max-width: 520px) {
   .game-setup-modal { padding: 20px 16px 18px; border-radius: 18px; }
   .game-setup-modal .modal-head h2 { font-size: 24px; }
-  .game-setup-modal .mini-tile { width: 26px; height: 26px; font-size: 13px; }
+  .game-setup-modal .setup-logo { --logo-tile: 26px; --logo-font: 13px; --logo-score: 6px; }
   .game-setup-modal .bot-meta span { display: none; }
   .game-setup-modal .player-card { padding: 11px 12px 12px; }
 }
@@ -3754,4 +3811,71 @@ button,
   display: inline-block;
   vertical-align: middle;
   margin-right: 6px;
+}
+
+/* ========== Shared Nigel logo placement ========== */
+
+.game-over-logo {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.review-header-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.settings-title-row h2 {
+  margin: 0;
+}
+
+.sim-header-logo {
+  flex: none;
+}
+
+.loading-screen .nigel-logo {
+  margin-bottom: 6px;
+}
+
+@media (max-width: 767px) {
+  .menu-logo .nigel-logo {
+    --logo-tile: 52px;
+    --logo-font: 25px;
+    --logo-score: 9px;
+    --logo-radius: 10px;
+    --logo-gap: 8px;
+    --logo-lift: 3px;
+  }
+}
+
+@media (max-width: 480px) {
+  .menu-logo .nigel-logo {
+    --logo-tile: 44px;
+    --logo-font: 21px;
+    --logo-score: 8px;
+    --logo-radius: 9px;
+    --logo-gap: 6px;
+    --logo-lift: 2px;
+  }
+
+  .review-header-title {
+    gap: 8px;
+  }
+
+  .review-header-title .nigel-logo {
+    --logo-tile: 24px;
+    --logo-font: 12px;
+    --logo-score: 6px;
+    --logo-gap: 4px;
+  }
 }

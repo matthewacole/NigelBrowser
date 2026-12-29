@@ -7,6 +7,7 @@ import { GameBoard } from './components/GameBoard/GameBoard';
 import { GameOver } from './components/GameOver/GameOver';
 import { GameReview } from './components/GameReview/GameReview';
 import { GameSimulator } from './components/GameSimulator/GameSimulator';
+import { NigelLogo } from './components/NigelLogo/NigelLogo';
 import { solverManager } from './solver/SolverManager';
 import { wordValidator } from './engine/WordValidator';
 import { fetchWordListText, parseWordListUpper } from './solver/wordList';
@@ -45,6 +46,7 @@ function AppContent() {
   if (loading) {
     return (
       <div className="loading-screen">
+        <NigelLogo size="lg" />
         <div className="loading-spinner" />
         <p>Loading game engine...</p>
       </div>

@@ -718,12 +718,26 @@ export function generateReport(
       justify-content: space-between;
     }
     .topbar-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       font-size: 9px;
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.15em;
       color: #875EF7;
     }
+    .report-brand { display: inline-flex; align-items: center; gap: 3px; }
+    .report-brand span {
+      position: relative; width: 18px; height: 18px; border-radius: 3px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: linear-gradient(150deg, #fbf5e6, #d9cfb8); color: #22223a;
+      font-size: 9px; font-weight: 800; letter-spacing: 0;
+      box-shadow: 0 2px 5px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.7);
+      transform: rotate(-4deg);
+    }
+    .report-brand span:nth-child(even) { transform: rotate(4deg); }
+    .report-brand small { position: absolute; right: 1px; bottom: 0; font-size: 5px; font-weight: 700; opacity: .65; line-height: 1; }
     .topbar-date { font-size: 12px; color: var(--label); }
     .hero { padding: 40px 20px; text-align: center; }
     .hero h1 {
@@ -1125,7 +1139,7 @@ export function generateReport(
 <body>
   <nav class="topbar">
     <div class="topbar-inner">
-      <span class="topbar-label">Game Report</span>
+      <span class="topbar-label"><span class="report-brand" aria-hidden="true"><span>N<small>1</small></span><span>I<small>1</small></span><span>G<small>2</small></span><span>E<small>1</small></span><span>L<small>1</small></span></span>Game Report</span>
       <span class="topbar-date">${escapeHtml(dateStr)}</span>
     </div>
   </nav>

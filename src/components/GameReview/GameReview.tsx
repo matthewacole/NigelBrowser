@@ -19,6 +19,7 @@ import { createTile } from '../../types/Tile';
 import { BoardCell } from '../Board/BoardCell';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
 import { AnalyzerPanel } from '../Analyzer/AnalyzerPanel';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 import { TryMoveModal } from './TryMoveModal';
 
 interface GameReviewProps {
@@ -306,13 +307,16 @@ export function GameReview({ onClose }: GameReviewProps) {
   return (
     <div className="game-review" role="dialog" aria-modal="true" aria-label="Game Review">
       <header className="review-header">
-        <div>
-          <h2>Game Review</h2>
-          <p className="review-sub">
-            {game.players.map(player => player.name).join(' vs ')}
-            {review ? ` · ${turns.length} moves` : ''}
-            {review ? ' · 3-ply Wolges simulation' : ''}
-          </p>
+        <div className="review-header-title">
+          <NigelLogo size="md" />
+          <div>
+            <h2>Game Review</h2>
+            <p className="review-sub">
+              {game.players.map(player => player.name).join(' vs ')}
+              {review ? ` · ${turns.length} moves` : ''}
+              {review ? ' · 3-ply Wolges simulation' : ''}
+            </p>
+          </div>
         </div>
         <button type="button" className="btn btn-secondary" onClick={onClose}>
           ← Back

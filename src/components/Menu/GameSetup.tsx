@@ -7,6 +7,7 @@ import {
   createBotPlayer,
   createPlayer,
 } from '../../types/Player';
+import { NigelLogo } from '../NigelLogo/NigelLogo';
 
 interface GameSetupProps {
   onStart: (players: Player[]) => void;
@@ -21,13 +22,6 @@ interface SetupPlayer {
 }
 
 const ACCENTS = ['#8b5cf6', '#f59e0b', '#3b82f6', '#22c55e'];
-const BRAND_LETTERS: [string, number][] = [
-  ['N', 1],
-  ['I', 1],
-  ['G', 2],
-  ['E', 1],
-  ['L', 1],
-];
 const DEFAULT_EXTRA_BOTS: BotId[] = ['hasty-hazel', 'beginner-bella'];
 
 function randomBackstoryIndex(botId: BotId, avoid = -1): number {
@@ -139,13 +133,7 @@ export function GameSetup({ onStart, onCancel }: GameSetupProps) {
         onClick={event => event.stopPropagation()}
       >
         <div className="modal-head">
-          <div className="brand-tiles" aria-hidden="true">
-            {BRAND_LETTERS.map(([letter, value]) => (
-              <span key={letter} className="mini-tile">
-                {letter}<small>{value}</small>
-              </span>
-            ))}
-          </div>
+          <NigelLogo size="md" className="setup-logo" />
           <h2>New Game</h2>
           <p className="modal-subtitle">Assemble your table, choose a rival, and let the tiles fall where they may.</p>
         </div>
