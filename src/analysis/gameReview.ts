@@ -1,4 +1,4 @@
-import type { GameState, MoveSnapshot, RecordedMove } from '../types/GameState';
+import type { AnalyzedMove, GameState, MoveSnapshot, RecordedMove } from '../types/GameState';
 import type { EnginePlay, SolverCandidate } from '../types/AI';
 import { solverManager } from '../solver/SolverManager';
 import { rankCandidates } from '../ai/AIPolicy';
@@ -645,14 +645,6 @@ export async function runGameReview(
     settings: { topK: TOP_K, plies: basis === 'simulation' ? REVIEW_PLIES : null, maxMs: REVIEW_MAX_MS },
   };
 
-  if (game.analysisEnabled === false) {
-    return {
-      ...base,
-      reviewable: false,
-      reason: 'Analysis and hints were turned off for this game.',
-    };
-  }
-
   const history = game.moveHistory;
   const hasPlayWithSnapshot = history.some(move => move.action.type === 'play' && !!move.snapshot);
   if (!hasPlayWithSnapshot) {
@@ -945,6 +937,27 @@ export async function runGameReview(
     timeline,
     analyzedAt: Date.now(),
   };
+}
+
+/**
+ * Convert a finished review into the per-move analysis map used by the
+ * downloadable report, so Save Report works even when in-play analysis was
+ * disabled for the game.
+ */
+export function reviewAnalyses(review: GameReviewData): Record<number, AnalyzedMove[]> {
+  const result: Record<number, AnalyzedMove[]> = {};
+  for (const turn of review.turns) {
+    if (turn.action !== 'play' || turn.candidates.length === 0) continue;
+    result[turn.moveIndex] = turn.candidates.map(candidate => ({
+      word: candidate.word,
+      score: candidate.score,
+      equity: candidate.equity ?? candidate.staticEquity,
+      leave: candidate.leave,
+      leaveValue: candidate.leaveValue,
+      tiles: candidate.placements.length,
+    }));
+  }
+  return result;
 }
 
 export function saveReviewCache(data: GameReviewData): void {

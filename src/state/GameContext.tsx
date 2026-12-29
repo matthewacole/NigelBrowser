@@ -2,6 +2,7 @@ import React, { createContext, useContext, useReducer, useEffect, useCallback, u
 import { gameReducer, initialAppState, type AppState, type GameAction } from './gameReducer';
 import type { Player } from '../types/Player';
 import type { Move } from '../types/Move';
+import type { AnalyzedMove } from '../types/GameState';
 import { solverManager } from '../solver/SolverManager';
 import { saveGame, loadGame, hasSavedGame, deleteSavedGame } from '../utils/persistence';
 import { generateReport, downloadReport } from '../utils/reportGenerator';
@@ -28,7 +29,7 @@ interface GameContextValue {
   loadSavedGame: () => boolean;
   getSavedGameExists: () => boolean;
   saveCurrentGame: () => void;
-  saveReport: () => void;
+  saveReport: (turnAnalysesOverride?: Record<number, AnalyzedMove[]>) => void;
   isAIThinking: boolean;
 }
 
@@ -145,11 +146,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'SHUFFLE_RACK' });
   }, []);
 
-  const saveReport = useCallback(() => {
+  const saveReport = useCallback((turnAnalysesOverride?: Record<number, AnalyzedMove[]>) => {
     const endReason = state.ui.winners.length > 0
       ? `${state.ui.winners[0].player.name} wins with ${state.ui.winners[0].finalScore} points`
       : 'Game Over';
-    const html = generateReport(state.game, endReason, state.ui.turnAnalyses);
+    const html = generateReport(state.game, endReason, turnAnalysesOverride ?? state.ui.turnAnalyses);
     downloadReport(html);
   }, [state.game, state.ui.winners, state.ui.turnAnalyses]);
 

@@ -268,8 +268,8 @@ export function GameSetup({ onStart, onCancel }: GameSetupProps) {
             <strong>Analysis &amp; hints</strong>
             <small>
               {analysisEnabled
-                ? 'Show best moves, move feedback and the post-game review.'
-                : 'Off — no best moves, hints, move feedback or post-game analysis for this game.'}
+                ? 'Show best moves, hints and move feedback during play. Post-game review is always available.'
+                : 'Off — no best moves, hints or move feedback during play. Post-game review is still available.'}
             </small>
           </span>
         </label>

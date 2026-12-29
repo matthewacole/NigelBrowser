@@ -644,12 +644,14 @@ export function generateReport(
   const turns = buildTurns(gameState);
   const playerCards = buildPlayerCards(gameState);
   const stats = buildStats(turns);
-  const analysisOn = gameState.analysisEnabled !== false;
-  const analyses = analysisOn ? buildAnalysisMap(gameState.moveHistory, turnAnalyses) : {};
+  const analyses = buildAnalysisMap(gameState.moveHistory, turnAnalyses);
+  // Analysis sections follow the analyses supplied by the caller (the review
+  // screen supplies them even when in-play hints were turned off).
+  const analysisOn = Object.keys(analyses).length > 0;
   const insights = buildInsights(gameState, analyses, turns);
   const analysisSection = analysisOn
     ? `${renderMoveReview(insights)}\n  ${renderPerformance(insights)}`
-    : '<section class="content-section"><p class="reveal" style="color: var(--muted); font-size: 13px;">Analysis and hints were turned off for this game. No engine best plays were computed.</p></section>';
+    : '<section class="content-section"><p class="reveal" style="color: var(--muted); font-size: 13px;">No post-game analysis was recorded for this game.</p></section>';
   const reviewMap: Record<string, { grade: string; gradeLabel: string; winLoss: number; bestWord: string; bestScore: number }> = {};
   for (const review of insights.reviews) {
     reviewMap[String(review.index)] = {

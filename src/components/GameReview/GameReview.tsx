@@ -7,6 +7,7 @@ import {
   KEY_MOVE_CLASSES,
   boardFromRows,
   loadReviewCache,
+  reviewAnalyses,
   runGameReview,
   saveReviewCache,
   type GameReviewData,
@@ -138,10 +139,7 @@ function ReviewBoard({
 export function GameReview({ onClose }: GameReviewProps) {
   const { state, saveReport } = useGame();
   const game = state.game;
-  const analysisEnabled = game.analysisEnabled !== false;
-  const [review, setReview] = useState<GameReviewData | null>(() =>
-    analysisEnabled ? loadReviewCache(game) : null
-  );
+  const [review, setReview] = useState<GameReviewData | null>(() => loadReviewCache(game));
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressState>({ completed: 0, total: 0, label: '' });
   const [error, setError] = useState<string | null>(null);
@@ -329,7 +327,13 @@ export function GameReview({ onClose }: GameReviewProps) {
           </div>
         </div>
         <div className="review-header-actions">
-          <button type="button" className="btn btn-secondary" onClick={saveReport}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={!review?.reviewable}
+            title={!review?.reviewable ? 'Available once the review is ready' : 'Download a report of this game'}
+            onClick={() => saveReport(review ? reviewAnalyses(review) : undefined)}
+          >
             Save Report
           </button>
           <button type="button" className="btn btn-secondary" onClick={onClose}>

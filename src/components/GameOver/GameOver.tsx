@@ -1,5 +1,4 @@
 import type { Player } from '../../types/Player';
-import { useGame } from '../../state/GameContext';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
 import { NigelLogo } from '../NigelLogo/NigelLogo';
 
@@ -11,9 +10,6 @@ interface GameOverProps {
 }
 
 export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverProps) {
-  const { state } = useGame();
-  const analysisEnabled = state.game.analysisEnabled !== false;
-
   return (
     <div className="modal-overlay">
       <div className="modal game-over">
@@ -38,10 +34,8 @@ export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverP
         </div>
 
         <div className="gameover-actions">
-          {analysisEnabled && (
-            <button className="btn btn-primary" onClick={onReview}>Review Game</button>
-          )}
-          <button className={`btn ${analysisEnabled ? 'btn-secondary' : 'btn-primary'}`} onClick={onNewGame}>Play Again</button>
+          <button className="btn btn-primary" onClick={onReview}>Review Game</button>
+          <button className="btn btn-secondary" onClick={onNewGame}>Play Again</button>
           <button className="btn btn-secondary" onClick={onMainMenu}>Main Menu</button>
         </div>
       </div>
