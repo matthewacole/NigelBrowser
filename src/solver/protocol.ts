@@ -27,7 +27,9 @@ export interface SimulateRequest {
   rows: string[];
   rack: string[];
   plays: EnginePlay[];
-  scores: [number, number];
+  scores: number[];
+  /** Player to move (index into `scores`); defaults to 0 for older callers. */
+  turn?: number;
   zeroTurns?: number;
   passTurns?: number;
   seed?: number;
@@ -38,8 +40,14 @@ export interface SimulateRequest {
 
 export interface SimulateCandidateResult {
   play: EnginePlay;
+  /** Mean simulated chance that the player to move wins. */
   win: number;
+  /** Variance of the per-iteration win outcomes (0..1), when reported. */
+  winVariance?: number;
+  /** Mean simulated equity (score plus leave/board value). */
   equity: number;
+  /** Mean simulated spread. */
+  spread?: number;
   staticEquity?: number;
   iterations: number;
 }

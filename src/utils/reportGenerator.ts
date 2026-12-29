@@ -3,7 +3,7 @@ import type { BoardSquare } from '../types/BoardSquare';
 import { createStandardBoard } from '../types/BoardSquare';
 import { TOTAL_TILES } from '../types/Constants';
 import type { BonusType } from '../types/Constants';
-import { difficultyDisplayName } from '../types/Player';
+import { playerSkillLabel, playerEmoji, playerTileLetter } from '../types/Player';
 import { calculateFinalScores } from '../state/gameReducer';
 import { computeWinSharesFromScores } from '../ai/winProbability';
 import { evaluateMoveQuality, GRADE_LABELS, topAnalyses } from '../ai/moveGrading';
@@ -32,6 +32,8 @@ interface PlayerCardData {
   difficulty: string;
   score: number;
   rack: string;
+  emoji: string;
+  letter: string;
 }
 
 const ACTION_COLORS: Record<ReportTurn['action'], string> = {
@@ -155,11 +157,11 @@ function buildPlayerCards(gameState: GameState): PlayerCardData[] {
   return gameState.players
     .map(player => ({
       name: player.name,
-      difficulty: player.type === 'computer' && player.difficulty
-        ? difficultyDisplayName(player.difficulty)
-        : 'Human',
+      difficulty: playerSkillLabel(player),
       score: finalScores.get(player.id) ?? player.score,
       rack: player.rack.map(tile => tile.letter).join(''),
+      emoji: playerEmoji(player),
+      letter: playerTileLetter(player),
     }))
     .sort((a, b) => b.score - a.score);
 }
@@ -569,7 +571,10 @@ function renderPlayerCards(cards: PlayerCardData[]): string {
     const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : '';
     return `<div class="glass-card player-card reveal">
       <div class="player-card-header">
-        <h3>${medal ? `${medal} ` : ''}${escapeHtml(card.name)}</h3>
+        <span class="player-card-title">
+          <span class="char-tile mini" aria-hidden="true"><span class="char-letter">${escapeHtml(card.letter)}</span><span class="char-emoji">${escapeHtml(card.emoji)}</span></span>
+          <h3>${medal ? `${medal} ` : ''}${escapeHtml(card.name)}</h3>
+        </span>
         <span class="difficulty-badge">${escapeHtml(card.difficulty)}</span>
       </div>
       <div class="player-score gradient-text">${card.score}</div>
@@ -696,15 +701,11 @@ export function generateReport(
       color: transparent;
     }
     .glass-card {
-      background: rgba(44, 44, 46, 0.7);
-      -webkit-backdrop-filter: blur(16px);
-      backdrop-filter: blur(16px);
+      background: rgba(44, 44, 46, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.06);
     }
     .topbar {
-      background: rgba(44, 44, 46, 0.7);
-      -webkit-backdrop-filter: blur(16px);
-      backdrop-filter: blur(16px);
+      background: rgba(44, 44, 46, 0.92);
       border-bottom: 1px solid rgba(77, 77, 82, 0.3);
     }
     .topbar-inner {
@@ -751,6 +752,15 @@ export function generateReport(
       margin: 0;
       overflow-wrap: anywhere;
     }
+    .player-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .char-tile {
+      position: relative; width: 36px; height: 36px; flex: none; border-radius: 7px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: linear-gradient(150deg, #fbf5e6, #d9cfb8); color: #22223a;
+      box-shadow: 0 4px 10px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.75);
+    }
+    .char-tile .char-letter { position: absolute; left: 3px; top: 1px; font-size: 8px; font-weight: 800; opacity: .62; line-height: 1; }
+    .char-tile .char-emoji { font-size: 21px; line-height: 1; }
     .difficulty-badge {
       flex: none;
       font-size: 11px;

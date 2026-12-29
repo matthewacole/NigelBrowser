@@ -9,9 +9,56 @@ interface SettingsProps {
   onSimulatorClick?: () => void;
 }
 
+interface Credit {
+  name: string;
+  detail: string;
+  license?: string;
+  href?: string;
+}
+
+const CREDITS: Credit[] = [
+  {
+    name: 'Wolges',
+    detail: 'Move generation, static analysis, Monte Carlo simulation and endgame solving, compiled to WebAssembly. By Andy Kurnia.',
+    license: 'MIT License',
+    href: 'https://github.com/andy-k/wolges',
+  },
+  {
+    name: 'TWL06 word list',
+    detail: 'Tournament Word List used for move validation, solving and game analysis.',
+  },
+  {
+    name: 'Free Dictionary API',
+    detail: 'Word definitions and examples from dictionaryapi.dev.',
+    href: 'https://dictionaryapi.dev/',
+  },
+  {
+    name: 'React & Vite',
+    detail: 'User interface and build tooling.',
+    license: 'MIT License',
+    href: 'https://react.dev/',
+  },
+  {
+    name: '@scrabble-solver packages & @kamilmielnik/trie',
+    detail: 'Fallback solver engine and trie data structure.',
+    license: 'MIT License',
+    href: 'https://github.com/kamilmielnik/scrabble-solver',
+  },
+  {
+    name: 'Woogles.io & Tilefish',
+    detail: 'Inspiration for the bot skill ladder and the post-game review style. Nigel Browser is an independent project and is not affiliated with either.',
+    href: 'https://woogles.io/',
+  },
+  {
+    name: 'Character emoji',
+    detail: 'System emoji rendered by your device, placed directly on Scrabble-style tiles. No third-party avatar images are bundled.',
+  },
+];
+
 export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
   const { settings, updateSettings } = useSettings();
   const [showDebug, setShowDebug] = useState(false);
+  const [showThanks, setShowThanks] = useState(false);
 
   if (showDebug) {
     return <DebugPanel onClose={() => setShowDebug(false)} />;
@@ -20,88 +67,125 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal settings-modal" onClick={e => e.stopPropagation()}>
-        <h2>Settings</h2>
-
-        <div className="settings-group">
-          <label className="setting-row">
-            <span>Dark Mode</span>
-            <input
-              type="checkbox"
-              checked={settings.darkMode}
-              onChange={e => updateSettings({ darkMode: e.target.checked })}
-            />
-          </label>
-
-          <label className="setting-row">
-            <span>Show Board Coordinates</span>
-            <input
-              type="checkbox"
-              checked={settings.showBoardCoordinates}
-              onChange={e => updateSettings({ showBoardCoordinates: e.target.checked })}
-            />
-          </label>
-
-          <label className="setting-row">
-            <span>Highlight Valid Words</span>
-            <input
-              type="checkbox"
-              checked={settings.highlightValidWords}
-              onChange={e => updateSettings({ highlightValidWords: e.target.checked })}
-            />
-          </label>
-
-          <label className="setting-row">
-            <span>Auto-Recall on Invalid</span>
-            <input
-              type="checkbox"
-              checked={settings.autoRecallOnInvalid}
-              onChange={e => updateSettings({ autoRecallOnInvalid: e.target.checked })}
-            />
-          </label>
-
-          <label className="setting-row">
-            <span>Sound Effects</span>
-            <input
-              type="checkbox"
-              checked={settings.soundEnabled}
-              onChange={e => updateSettings({ soundEnabled: e.target.checked })}
-            />
-          </label>
-
-          <label className="setting-row">
-            <span>Move Feedback</span>
-            <input
-              type="checkbox"
-              checked={settings.moveFeedbackEnabled}
-              onChange={e => updateSettings({ moveFeedbackEnabled: e.target.checked })}
-            />
-          </label>
-        </div>
-
-        <div className="settings-version">{APP_VERSION}</div>
-
-        {onSimulatorClick && (
+        {showThanks ? (
+          <div className="thanks-page">
+            <h2>Thanks &amp; Credits</h2>
+            <p className="thanks-intro">
+              Nigel Browser is built on the work of these projects and people.
+            </p>
+            <ul className="thanks-list">
+              {CREDITS.map(credit => (
+                <li key={credit.name} className="thanks-item">
+                  <div className="thanks-item-head">
+                    <strong>{credit.name}</strong>
+                    {credit.license && <span className="thanks-license">{credit.license}</span>}
+                  </div>
+                  <p>{credit.detail}</p>
+                  {credit.href && (
+                    <a href={credit.href} target="_blank" rel="noopener noreferrer">
+                      {credit.href}
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <div className="settings-version">{APP_VERSION}</div>
+            <button className="btn btn-secondary" onClick={() => setShowThanks(false)}>
+              Back to Settings
+            </button>
+          </div>
+        ) : (
           <>
+            <h2>Settings</h2>
+
+            <div className="settings-group">
+              <label className="setting-row">
+                <span>Dark Mode</span>
+                <input
+                  type="checkbox"
+                  checked={settings.darkMode}
+                  onChange={e => updateSettings({ darkMode: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>Show Board Coordinates</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showBoardCoordinates}
+                  onChange={e => updateSettings({ showBoardCoordinates: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>Highlight Valid Words</span>
+                <input
+                  type="checkbox"
+                  checked={settings.highlightValidWords}
+                  onChange={e => updateSettings({ highlightValidWords: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>Auto-Recall on Invalid</span>
+                <input
+                  type="checkbox"
+                  checked={settings.autoRecallOnInvalid}
+                  onChange={e => updateSettings({ autoRecallOnInvalid: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>Sound Effects</span>
+                <input
+                  type="checkbox"
+                  checked={settings.soundEnabled}
+                  onChange={e => updateSettings({ soundEnabled: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>Move Feedback</span>
+                <input
+                  type="checkbox"
+                  checked={settings.moveFeedbackEnabled}
+                  onChange={e => updateSettings({ moveFeedbackEnabled: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="settings-version">{APP_VERSION}</div>
+
+            {onSimulatorClick && (
+              <>
+                <hr className="settings-divider" />
+                <button
+                  className="btn btn-primary settings-simulator-btn"
+                  onClick={() => { onClose(); onSimulatorClick(); }}
+                >
+                  AI vs AI Simulator
+                </button>
+              </>
+            )}
+
             <hr className="settings-divider" />
             <button
-              className="btn btn-primary settings-simulator-btn"
-              onClick={() => { onClose(); onSimulatorClick(); }}
+              className="btn btn-ghost settings-thanks-btn"
+              onClick={() => setShowThanks(true)}
             >
-              AI vs AI Simulator
+              ♥ Thanks &amp; Credits
             </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => setShowDebug(true)}
+              style={{ fontSize: 12, color: 'var(--text-muted)' }}
+            >
+              View Debug Logs
+            </button>
+
+            <button className="btn btn-secondary" onClick={onClose}>Close</button>
           </>
         )}
-
-        <hr className="settings-divider" />
-        <button
-          className="btn btn-ghost"
-          onClick={() => setShowDebug(true)}
-          style={{ fontSize: 12, color: 'var(--text-muted)' }}
-        >
-          View Debug Logs
-        </button>
-
-        <button className="btn btn-secondary" onClick={onClose}>Close</button>
       </div>
     </div>
   );

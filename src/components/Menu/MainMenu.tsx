@@ -45,7 +45,7 @@ export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
 
   return (
     <div className="main-menu">
-      <FallingTiles />
+      <FallingTiles paused={showSetup || showDict || showTutorial || showSettings} />
 
       <button
         className="main-menu-settings"
@@ -232,10 +232,14 @@ function TutorialContent({ onClose }: { onClose: () => void }) {
       </ul>
       <h3>AI Opponents</h3>
       <ul>
-        <li><strong>Beginner</strong> — Usually plays weaker moves (low-to-mid quality) with the occasional good find</li>
-        <li><strong>Intermediate</strong> — Usually plays solid moves, sometimes weaker or near-best moves</li>
-        <li><strong>Expert Nigel</strong> — Almost always plays the strongest move, accounting for the tiles left on the rack</li>
+        <li><strong>Novice Nina</strong> — Mostly short, weak plays with the occasional lucky find</li>
+        <li><strong>Casual Carl</strong> — Familiar words and solid scores, with frequent slips</li>
+        <li><strong>Intermediate Ivy</strong> — Consistent club-level play and sensible leaves</li>
+        <li><strong>Advanced Arthur</strong> — Strong static play with the occasional ambitious slip</li>
+        <li><strong>Expert Evelyn</strong> — Always plays the best score-plus-leave move, no simulation</li>
+        <li><strong>Nigel</strong> — Best static move refined by a 2-player Wolges simulation</li>
       </ul>
+      <p>Bot names are locked. Choose the same bot more than once and it automatically takes an alternate name.</p>
       <button className="btn btn-secondary" onClick={onClose}>Close</button>
     </div>
   );

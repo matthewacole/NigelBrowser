@@ -65,6 +65,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // Persist with a short debounce instead of writing on every dispatch.
   useEffect(() => {
     if (state.quiet) return;
+    // Before any game has started there is nothing to delete; keep any saved
+    // game so "Resume Game" is still available after a reload.
+    if (state.game.phase === 'setup') return;
     if (state.game.phase !== 'playing') {
       deleteSavedGame();
       return;
@@ -160,7 +163,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     if (gamePhase !== 'playing') return;
     const snapshot = stateRef.current;
     const player = snapshot.game.players[snapshot.game.currentPlayerIndex];
-    if (!player || player.type !== 'computer' || !player.difficulty) return;
+    if (!player || player.type !== 'computer' || (!player.difficulty && !player.botId)) return;
 
     const expectedGameId = gameId;
     const expectedPlayerIndex = currentPlayerIndex;
@@ -177,17 +180,20 @@ export function GameProvider({ children }: { children: ReactNode }) {
         const rackLetters = player.rack.map(t => t.letter);
         const rng = createRng(hashString(`${gameId}:${turnNumber}:${expectedPlayerIndex}`));
 
-        debugLogger.log(turnNumber, player.name, 'AI', `Requesting AI move for ${player.name} (${player.difficulty})`);
+        const difficulty = player.difficulty ?? 'expert';
+        debugLogger.log(turnNumber, player.name, 'AI', `Requesting AI move for ${player.name} (${player.botId ?? difficulty})`);
 
-        const isTwoPlayerExpert = snapshot.game.players.length === 2 && player.difficulty === 'expert';
+        const wantsSimulation = player.botId ? player.botId === 'nigel' : difficulty === 'expert';
+        const isTwoPlayerSim = snapshot.game.players.length === 2 && wantsSimulation;
         const result = await decideAITurn({
           board: snapshot.game.board,
           rack: player.rack,
-          difficulty: player.difficulty!,
+          difficulty,
+          botId: player.botId ?? null,
           bagCount: snapshot.game.bag.count,
           rng,
           solve: () => solverManager.solveRows(rows, rackLetters, { requestId }),
-          simulate: isTwoPlayerExpert
+          simulate: isTwoPlayerSim
             ? async (candidates) => {
                 const opponent = snapshot.game.players.find((_entry, index) => index !== expectedPlayerIndex);
                 if (!opponent) return undefined;

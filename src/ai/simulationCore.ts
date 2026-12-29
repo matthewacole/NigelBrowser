@@ -106,7 +106,7 @@ async function playSimulatedTurn(
   const player = game.players[playerIndex];
   const turnNumber = turnRecords.length + 1;
 
-  if (!player || player.type !== 'computer' || !player.difficulty) {
+  if (!player || player.type !== 'computer' || (!player.difficulty && !player.botId)) {
     const next = gameReducer(state, { type: 'PASS' });
     const record: TurnRecord = {
       turnNumber,
@@ -124,7 +124,8 @@ async function playSimulatedTurn(
   const solved = await decideAITurn({
     board: game.board,
     rack: player.rack,
-    difficulty: player.difficulty,
+    difficulty: player.difficulty ?? 'expert',
+    botId: player.botId ?? null,
     bagCount: game.bag.count,
     rng: aiRng,
     solve: async () => solveWithEngine(engine, game.board, player.rack.map(t => t.letter)),

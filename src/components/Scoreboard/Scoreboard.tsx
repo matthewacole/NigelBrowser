@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Player } from '../../types/Player';
-import { difficultyDisplayName } from '../../types/Player';
+import { playerSkillLabel } from '../../types/Player';
+import { CharacterTile } from '../CharacterTile/CharacterTile';
 
 interface ScoreboardProps {
   players: Player[];
@@ -97,10 +98,11 @@ export function Scoreboard({ players, currentPlayerIndex, turnNumber }: Scoreboa
             className={`player-score ${idx === currentPlayerIndex ? 'active' : ''}`}
           >
             <div className="player-info">
+              <CharacterTile player={player} mini />
               <span className="player-name">
                 {player.name}
-                {player.type === 'computer' && player.difficulty && (
-                  <span className="difficulty-badge">({difficultyDisplayName(player.difficulty)})</span>
+                {player.type === 'computer' && (
+                  <span className="difficulty-badge">({playerSkillLabel(player)})</span>
                 )}
               </span>
               <span className="player-score-value">

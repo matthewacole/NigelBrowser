@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import type { Player } from '../../types/Player';
 import type { RecordedMove, GameState } from '../../types/GameState';
-import { difficultyDisplayName } from '../../types/Player';
+import { playerSkillLabel } from '../../types/Player';
+import { CharacterTile } from '../CharacterTile/CharacterTile';
 import { MoveLogEntries } from '../MoveLog/MoveLogEntries';
 
 interface ScoreBarProps {
@@ -122,10 +123,11 @@ export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory,
             key={player.id}
             className={`score-bar-player ${idx === currentPlayerIndex ? 'active' : ''}`}
           >
+            <CharacterTile player={player} mini />
             <span className="score-bar-name">
               {player.name}
-              {player.type === 'computer' && player.difficulty && (
-                <span className="score-bar-difficulty"> ({difficultyDisplayName(player.difficulty)})</span>
+              {player.type === 'computer' && (
+                <span className="score-bar-difficulty"> ({playerSkillLabel(player)})</span>
               )}
             </span>
             <span className="score-bar-value">

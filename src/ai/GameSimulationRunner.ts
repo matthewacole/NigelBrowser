@@ -131,13 +131,14 @@ export class GameSimulationRunner {
       const player = game.players[playerIndex];
       const rows = boardToRows(game.board);
 
-      if (player && player.type === 'computer' && player.difficulty) {
+      if (player && player.type === 'computer' && (player.difficulty || player.botId)) {
         this.callbacks.onAIThinking?.(playerIndex);
 
         const solved = await decideAITurn({
           board: game.board,
           rack: player.rack,
-          difficulty: player.difficulty,
+          difficulty: player.difficulty ?? 'expert',
+          botId: player.botId ?? null,
           bagCount: game.bag.count,
           rng: this.aiRng,
           solve: () => solverManager.solveRows(rows, player.rack.map(t => t.letter)),

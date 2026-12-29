@@ -1,13 +1,15 @@
 import type { Player } from '../../types/Player';
 import { useGame } from '../../state/GameContext';
+import { CharacterTile } from '../CharacterTile/CharacterTile';
 
 interface GameOverProps {
   winners: { player: Player; finalScore: number }[];
   onNewGame: () => void;
   onMainMenu: () => void;
+  onReview: () => void;
 }
 
-export function GameOver({ winners, onNewGame, onMainMenu }: GameOverProps) {
+export function GameOver({ winners, onNewGame, onMainMenu, onReview }: GameOverProps) {
   const { saveReport } = useGame();
 
   return (
@@ -21,7 +23,10 @@ export function GameOver({ winners, onNewGame, onMainMenu }: GameOverProps) {
               <span className="podium-rank">
                 {idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}
               </span>
-              <span className="podium-name">{w.player.name}</span>
+              <span className="podium-player">
+                <CharacterTile player={w.player} mini />
+                <span className="podium-name">{w.player.name}</span>
+              </span>
               <span className="podium-score">{w.finalScore} pts</span>
             </div>
           ))}
@@ -36,7 +41,12 @@ export function GameOver({ winners, onNewGame, onMainMenu }: GameOverProps) {
             <tbody>
               {winners.map(w => (
                 <tr key={w.player.id}>
-                  <td>{w.player.name}</td>
+                  <td>
+                    <span className="podium-player">
+                      <CharacterTile player={w.player} mini />
+                      <span>{w.player.name}</span>
+                    </span>
+                  </td>
                   <td>{w.finalScore}</td>
                 </tr>
               ))}
@@ -45,7 +55,8 @@ export function GameOver({ winners, onNewGame, onMainMenu }: GameOverProps) {
         </div>
 
         <div className="gameover-actions">
-          <button className="btn btn-primary" onClick={onNewGame}>Play Again</button>
+          <button className="btn btn-primary" onClick={onReview}>Review Game</button>
+          <button className="btn btn-secondary" onClick={onNewGame}>Play Again</button>
           <button className="btn btn-secondary" onClick={saveReport}>Save Report</button>
           <button className="btn btn-secondary" onClick={onMainMenu}>Main Menu</button>
         </div>

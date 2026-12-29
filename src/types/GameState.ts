@@ -22,15 +22,32 @@ export type TurnActionRecord =
       isBingo?: boolean;
       /** Tiles placed by this move, used to reconstruct boards for report replay. */
       placements?: RecordedTilePlacement[];
+      /** Play direction, used to rebuild the Wolges play for game review. */
+      direction?: 'horizontal' | 'vertical';
     }
   | { type: 'exchange'; tileCount: number }
   | { type: 'pass' };
+
+/** Pre-move position captured for the post-game review. */
+export interface MoveSnapshot {
+  /** Board rows (15 lowercase rows) immediately before the move. */
+  rows: string[];
+  /** Mover's rack letters before the move. */
+  rack: string[];
+  /** Every player's score before the move, in player order. */
+  scores: number[];
+  bagCount: number;
+  /** Passes and exchanges since the last scoring play. */
+  zeroTurns: number;
+}
 
 export interface RecordedMove {
   playerIndex: number;
   action: TurnActionRecord;
   scoreGained: number;
   turnNumber: number;
+  /** Absent in games saved before the review feature existed. */
+  snapshot?: MoveSnapshot;
 }
 
 export interface AnalyzedMove {

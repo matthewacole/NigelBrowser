@@ -225,7 +225,8 @@ export class SolverManager {
     rackLetters: string[],
     plays: EnginePlay[],
     options: {
-      scores: [number, number];
+      scores: number[];
+      turn?: number;
       zeroTurns?: number;
       passTurns?: number;
       seed?: number;
@@ -245,6 +246,7 @@ export class SolverManager {
         rack: normalizedRack,
         plays,
         scores: options.scores,
+        turn: options.turn,
         zeroTurns: options.zeroTurns,
         passTurns: options.passTurns,
         seed: options.seed,

@@ -1,6 +1,6 @@
 import type { BoardSquare } from '../types/BoardSquare';
 import type { Tile } from '../types/Tile';
-import type { Difficulty } from '../types/Player';
+import type { BotId, Difficulty } from '../types/Player';
 import type { SolverCandidate } from '../types/AI';
 import type { RNG } from '../utils/random';
 import { chooseAIPlan, resolveAIPlan, type AIPlan, type ResolvedAIPlan } from './AIPolicy';
@@ -14,6 +14,7 @@ export interface DecideAITurnParams {
   board: BoardSquare[][];
   rack: Tile[];
   difficulty: Difficulty;
+  botId?: BotId | null;
   bagCount: number;
   rng?: RNG;
   /** Performs the expensive search; supplied by a worker transport, worker pool, or inline engine. */
@@ -29,7 +30,10 @@ export interface DecideAITurnParams {
 export async function decideAITurn(params: DecideAITurnParams): Promise<AITurnResult> {
   const candidates = await params.solve();
   let preferred: SolverCandidate | undefined;
-  if (params.simulate && params.difficulty === 'expert' && candidates.length > 1) {
+  const wantsSimulation = params.botId
+    ? params.botId === 'nigel'
+    : params.difficulty === 'expert';
+  if (params.simulate && wantsSimulation && candidates.length > 1) {
     try {
       preferred = await params.simulate(candidates);
     } catch (error) {
@@ -38,6 +42,7 @@ export async function decideAITurn(params: DecideAITurnParams): Promise<AITurnRe
   }
   const plan = chooseAIPlan(candidates, {
     difficulty: params.difficulty,
+    botId: params.botId ?? null,
     rack: params.rack,
     bagCount: params.bagCount,
     rng: params.rng,

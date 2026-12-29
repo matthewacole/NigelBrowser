@@ -145,7 +145,7 @@ class DebugLogger {
             <h2 style="font-size:18px;font-weight:700;color:#FF3B30;margin:0">🐞 AI Debug Log (Developer Only)</h2>
             <span style="font-size:12px;font-weight:600;color:#FF3B30;background:rgba(255,59,48,0.12);padding:4px 10px;border-radius:999px;white-space:nowrap">Click to expand ${logs.length} entries</span>
           </summary>
-          <div style="margin-top:16px;border-radius:16px;overflow:hidden;background:rgba(44,44,46,0.7);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.06)">
+          <div style="margin-top:16px;border-radius:16px;overflow:hidden;background:rgba(44,44,46,0.92);border:1px solid rgba(255,255,255,0.06)">
             <div style="overflow-x:auto;max-height:600px;overflow-y:auto">
               <table style="width:100%;text-align:left;border-collapse:collapse">
                 <thead style="position:sticky;top:0;background:#1C1C1F;z-index:10">

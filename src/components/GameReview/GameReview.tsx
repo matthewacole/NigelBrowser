@@ -1,0 +1,602 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useGame } from '../../state/GameContext';
+import {
+  REVIEW_CLASS_LABELS,
+  REVIEW_CLASS_ORDER,
+  REVIEW_CLASS_SYMBOLS,
+  KEY_MOVE_CLASSES,
+  boardFromRows,
+  loadReviewCache,
+  runGameReview,
+  saveReviewCache,
+  type GameReviewData,
+  type ReviewCandidate,
+  type ReviewTimelinePoint,
+  type ReviewTurn,
+} from '../../analysis/gameReview';
+import { playerSkillLabel } from '../../types/Player';
+import { createTile } from '../../types/Tile';
+import { BoardCell } from '../Board/BoardCell';
+import { CharacterTile } from '../CharacterTile/CharacterTile';
+import { AnalyzerPanel } from '../Analyzer/AnalyzerPanel';
+import { TryMoveModal } from './TryMoveModal';
+
+interface GameReviewProps {
+  onClose: () => void;
+}
+
+interface ProgressState {
+  completed: number;
+  total: number;
+  label: string;
+}
+
+function findDefaultTurn(review: GameReviewData): number {
+  // Start on the first real mistake; otherwise the first standout move.
+  const firstMistake = review.turns.findIndex(turn =>
+    turn.moveClass === 'inaccuracy' || turn.moveClass === 'mistake' || turn.moveClass === 'blunder'
+  );
+  if (firstMistake >= 0) return firstMistake;
+  const firstHighlight = review.turns.findIndex(turn =>
+    turn.moveClass === 'brilliant' || turn.moveClass === 'great'
+  );
+  return firstHighlight >= 0 ? firstHighlight : 0;
+}
+
+function formatPct(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function WinGraph({
+  timeline,
+  selectedIndex,
+  onSelect,
+}: {
+  timeline: ReviewTimelinePoint[];
+  selectedIndex: number;
+  onSelect: (turnIndex: number) => void;
+}) {
+  if (timeline.length === 0) return null;
+  const width = 320;
+  const height = 86;
+  const padX = 6;
+  const padY = 8;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const maxIdx = Math.max(1, timeline.length - 1);
+  const points = timeline.map((point, index) => ({
+    x: padX + (index / maxIdx) * innerW,
+    y: padY + (1 - Math.max(0, Math.min(100, point.winPct)) / 100) * innerH,
+    point,
+    index,
+  }));
+  const polyline = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const markerIndex = Math.max(0, Math.min(points.length - 1, selectedIndex + 1));
+  const marker = points[markerIndex];
+
+  return (
+    <div className="review-graph">
+      <div className="review-graph-head">
+        <span>Player 1 win chance</span>
+        <span className="review-graph-value">{timeline[markerIndex]?.winPct.toFixed(1)}%</span>
+      </div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Player 1 winning chance across the game">
+        <line x1={padX} x2={width - padX} y1={padY + innerH / 2} y2={padY + innerH / 2} className="review-graph-mid" />
+        <polyline points={polyline} className="review-graph-line" />
+        {points.map(p => (
+          <circle
+            key={p.point.moveIndex}
+            cx={p.x}
+            cy={p.y}
+            r={p.index === markerIndex ? 4.5 : 5}
+            className={`review-graph-point ${p.index === markerIndex ? 'active' : ''}`}
+            onClick={() => onSelect(Math.max(0, p.point.moveIndex))}
+          >
+            <title>{p.point.moveIndex < 0 ? 'Start' : `After ${p.point.moveIndex + 1} move${p.point.moveIndex === 0 ? '' : 's'}`}: {p.point.winPct.toFixed(1)}%</title>
+          </circle>
+        ))}
+        {marker && <circle cx={marker.x} cy={marker.y} r={3} className="review-graph-dot" />}
+      </svg>
+    </div>
+  );
+}
+
+function ReviewBoard({
+  rows,
+  overlay,
+  cellSize,
+}: {
+  rows: string[];
+  overlay: Map<string, string>;
+  cellSize: number;
+}) {
+  const board = useMemo(() => boardFromRows(rows), [rows]);
+  return (
+    <div
+      className="review-board"
+      style={{ gridTemplateColumns: `repeat(15, ${cellSize}px)` }}
+      role="grid"
+      aria-label="Board position before the selected turn"
+    >
+      {board.flatMap(row => row.map(square => (
+        <BoardCell
+          key={square.id}
+          square={square}
+          cellSize={cellSize}
+          hintLetter={overlay.get(`${square.row},${square.col}`) ?? null}
+        />
+      )))}
+    </div>
+  );
+}
+
+export function GameReview({ onClose }: GameReviewProps) {
+  const { state } = useGame();
+  const game = state.game;
+  const [review, setReview] = useState<GameReviewData | null>(() => loadReviewCache(game));
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<ProgressState>({ completed: 0, total: 0, label: '' });
+  const [error, setError] = useState<string | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [showBest, setShowBest] = useState(true);
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [analyseOpen, setAnalyseOpen] = useState(false);
+  const [tryMoveOpen, setTryMoveOpen] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    if (review) return;
+    setRunning(true);
+    setError(null);
+    runGameReview(game, {
+      onProgress: (completed, total, label) => {
+        if (!cancelledRef.current) setProgress({ completed, total, label });
+      },
+      shouldCancel: () => cancelledRef.current,
+    })
+      .then(data => {
+        if (cancelledRef.current) return;
+        setReview(data);
+        setRunning(false);
+        if (data.reviewable) saveReviewCache(data);
+      })
+      .catch(err => {
+        if (cancelledRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setRunning(false);
+      });
+    return () => {
+      cancelledRef.current = true;
+    };
+    // Review for the game at mount; the review screen is re-mounted per game.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const turns: ReviewTurn[] = review?.turns ?? [];
+  const fallbackIndex = review?.reviewable ? findDefaultTurn(review) : 0;
+  const activeIndex = Math.max(0, Math.min(turns.length - 1, selectedIndex ?? fallbackIndex));
+  const activeTurn = turns[activeIndex];
+
+  useEffect(() => {
+    if (review?.reviewable && selectedIndex === null) {
+      setSelectedIndex(findDefaultTurn(review));
+    }
+  }, [review, selectedIndex]);
+
+  useEffect(() => {
+    setPreviewKey(null);
+  }, [activeIndex]);
+
+  const selectIndex = useCallback((index: number) => {
+    if (turns.length === 0) return;
+    const next = Math.max(0, Math.min(turns.length - 1, index));
+    setSelectedIndex(next);
+  }, [turns.length]);
+
+  // Keyboard shortcuts: arrows step, up/down jump key moves, B toggles best move, Home/End.
+  useEffect(() => {
+    if (!review?.reviewable) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (tryMoveOpen) {
+        if (event.key === 'Escape') setTryMoveOpen(false);
+        return;
+      }
+      if (analyseOpen) {
+        if (event.key === 'Escape') setAnalyseOpen(false);
+        return;
+      }
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        selectIndex(activeIndex - 1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        selectIndex(activeIndex + 1);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        selectIndex(0);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        selectIndex(turns.length - 1);
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const step = event.key === 'ArrowUp' ? -1 : 1;
+        for (let i = activeIndex + step; i >= 0 && i < turns.length; i += step) {
+          const cls = turns[i]?.moveClass;
+          if (cls && KEY_MOVE_CLASSES.includes(cls)) {
+            selectIndex(i);
+            break;
+          }
+        }
+      } else if (event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        setShowBest(value => !value);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [review, activeIndex, turns, selectIndex, onClose, analyseOpen, tryMoveOpen]);
+
+  const cellSize = useMemo(() => {
+    const maxBoard = viewportWidth >= 1000 ? 480 : Math.min(viewportWidth - 36, 560);
+    return Math.max(16, Math.floor(maxBoard / 15));
+  }, [viewportWidth]);
+
+  const activeRows = useMemo(() => {
+    if (activeTurn?.snapshot?.rows) return activeTurn.snapshot.rows;
+    return Array.from({ length: 15 }, () => '               ');
+  }, [activeTurn]);
+
+  const previewCandidate: ReviewCandidate | null = useMemo(() => {
+    if (!activeTurn || activeTurn.action !== 'play') return null;
+    if (previewKey) {
+      const found = activeTurn.candidates.find(candidate => candidate.key === previewKey);
+      if (found) return found;
+    }
+    if (!showBest) return null;
+    return activeTurn.candidates.find(candidate => candidate.key === activeTurn.bestKey)
+      ?? [...activeTurn.candidates].sort((a, b) => b.win - a.win)[0]
+      ?? null;
+  }, [activeTurn, previewKey, showBest]);
+
+  const overlay = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!previewCandidate) return map;
+    for (const cell of previewCandidate.placements) {
+      map.set(`${cell.row},${cell.col}`, cell.letter.toUpperCase());
+    }
+    return map;
+  }, [previewCandidate]);
+
+  const activeSnapshot = activeTurn?.snapshot;
+  const analyseBoard = useMemo(
+    () => (activeSnapshot ? boardFromRows(activeSnapshot.rows) : null),
+    [activeSnapshot]
+  );
+  const analyseRack = useMemo(
+    () => (activeSnapshot ? activeSnapshot.rack.map(letter => createTile(letter)) : []),
+    [activeSnapshot]
+  );
+
+  const bestCandidate = activeTurn?.candidates.find(candidate => candidate.key === activeTurn.bestKey);
+  const sortedCandidates = useMemo(() => {
+    if (!activeTurn) return [];
+    return [...activeTurn.candidates].sort((a, b) => {
+      if (b.win !== a.win) return b.win - a.win;
+      return b.score - a.score;
+    });
+  }, [activeTurn]);
+
+  const totalAnalyzed = progress.total;
+  const progressPct = totalAnalyzed > 0 ? Math.round((progress.completed / totalAnalyzed) * 100) : 0;
+
+  return (
+    <div className="game-review" role="dialog" aria-modal="true" aria-label="Game Review">
+      <header className="review-header">
+        <div>
+          <h2>Game Review</h2>
+          <p className="review-sub">
+            {game.players.map(player => player.name).join(' vs ')}
+            {review ? ` · ${turns.length} moves` : ''}
+            {review ? ' · 3-ply Wolges simulation' : ''}
+          </p>
+        </div>
+        <button type="button" className="btn btn-secondary" onClick={onClose}>
+          ← Back
+        </button>
+      </header>
+
+      {running && !review && (
+        <div className="review-progress-card">
+          <div className="review-progress-title">
+            <span className="loading-spinner" />
+            <span>Analyzing the game…</span>
+          </div>
+          <div className="review-progress-bar">
+            <div className="review-progress-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+          <div className="review-progress-text">
+            {progress.label || 'Preparing positions…'}
+            {progress.total > 0 ? ` (${progress.completed} / ${progress.total})` : ''}
+          </div>
+          <p className="review-progress-note">
+            Each turn is solved statically, then the top moves and the played move are simulated with Wolges.
+            This can take a minute or two. You can go back and reopen the review later — finished reviews are cached.
+          </p>
+        </div>
+      )}
+
+      {error && (
+        <div className="review-progress-card review-error">
+          <strong>Could not analyze this game.</strong>
+          <p>{error}</p>
+        </div>
+      )}
+
+      {review && !review.reviewable && (
+        <div className="review-progress-card">
+          <strong>Review unavailable</strong>
+          <p>{review.reason}</p>
+        </div>
+      )}
+
+      {review?.reviewable && activeTurn && (
+        <>
+          <section className="review-top">
+            <div className="review-summary-cards">
+              {review.players.map(stats => {
+                const player = game.players[stats.playerIndex];
+                if (!player) return null;
+                return (
+                  <div key={player.id} className={`review-summary-card accent-${stats.playerIndex}`}>
+                    <div className="review-summary-head">
+                      <CharacterTile player={player} />
+                      <div className="review-summary-player">
+                        <strong>{player.name}</strong>
+                        <span>{playerSkillLabel(player)}</span>
+                      </div>
+                      <div className="review-accuracy" title="Average move accuracy: 100 for the engine's top simulated move, 0 at a 12% win-chance loss or worse.">
+                        {stats.accuracy}
+                        <small>accuracy</small>
+                      </div>
+                    </div>
+                    <div className="review-stat-grid">
+                      <span>Engine's choice</span>
+                      <strong>{stats.engineChoices} / {stats.gradedMoves}</strong>
+                      <span>Avg win% lost</span>
+                      <strong>{formatPct(stats.avgWinLoss)}</strong>
+                      <span>Total win% lost</span>
+                      <strong>{formatPct(stats.totalWinLoss)}</strong>
+                      <span>Spread lost</span>
+                      <strong>{stats.totalSpreadLoss.toFixed(1)}</strong>
+                    </div>
+                    <div className="review-class-chips">
+                      {REVIEW_CLASS_ORDER.filter(cls => stats.classCounts[cls] > 0).map(cls => (
+                        <span key={cls} className={`review-class-chip cls-${cls}`} title={REVIEW_CLASS_LABELS[cls]}>
+                          {REVIEW_CLASS_SYMBOLS[cls]} {stats.classCounts[cls]}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <WinGraph timeline={review.timeline} selectedIndex={activeIndex} onSelect={selectIndex} />
+          </section>
+
+          <div className="review-main">
+            <section className="review-board-pane">
+              <div className="review-nav">
+                <button type="button" className="btn btn-secondary" onClick={() => selectIndex(0)} aria-label="First move">«</button>
+                <button type="button" className="btn btn-secondary" onClick={() => selectIndex(activeIndex - 1)} aria-label="Previous move">‹</button>
+                <span className="review-nav-label">
+                  Move {activeIndex + 1} / {turns.length}
+                </span>
+                <button type="button" className="btn btn-secondary" onClick={() => selectIndex(activeIndex + 1)} aria-label="Next move">›</button>
+                <button type="button" className="btn btn-secondary" onClick={() => selectIndex(turns.length - 1)} aria-label="Last move">»</button>
+                <button
+                  type="button"
+                  className={`btn ${showBest ? 'btn-primary' : 'btn-secondary'} review-best-toggle`}
+                  onClick={() => setShowBest(value => !value)}
+                  title="Show or hide the engine's best move (B)"
+                >
+                  {showBest ? '★ Best move: on' : '★ Best move: off'}
+                </button>
+              </div>
+
+              <div className="review-board-wrap">
+                <div className="review-board-frame">
+                  <ReviewBoard rows={activeRows} overlay={overlay} cellSize={cellSize} />
+                  {previewCandidate && (
+                    <div className="review-overlay-caption">
+                      <span className="review-overlay-dot" />
+                      {previewKey && previewKey !== activeTurn.bestKey ? 'Preview' : 'Best'}: {previewCandidate.notation}
+                      {' '}for {previewCandidate.score} pts · win {formatPct(previewCandidate.win)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="review-turn-detail">
+                <div className="review-turn-head">
+                  <div className="review-turn-id">
+                    <CharacterTile player={game.players[activeTurn.playerIndex]} mini />
+                    <div>
+                      <strong>Turn {activeTurn.turnNumber} · {game.players[activeTurn.playerIndex]?.name}</strong>
+                      <span>
+                        {activeTurn.action === 'play'
+                          ? `Played ${activeTurn.playedNotation || activeTurn.playedWord}${activeTurn.playedScore ? ` (+${activeTurn.playedScore})` : ''}`
+                          : activeTurn.action === 'exchange' ? 'Exchanged tiles' : 'Passed'}
+                      </span>
+                    </div>
+                  </div>
+                  {activeTurn.moveClass && (
+                    <span className={`review-class-chip large cls-${activeTurn.moveClass}`}>
+                      {REVIEW_CLASS_SYMBOLS[activeTurn.moveClass]} {REVIEW_CLASS_LABELS[activeTurn.moveClass]}
+                    </span>
+                  )}
+                </div>
+
+                {activeTurn.ungraded ? (
+                  <p className="review-turn-note">
+                    {activeTurn.error === 'Exchange' || activeTurn.error === 'Pass'
+                      ? 'Exchanges and passes are listed but not simulated.'
+                      : activeTurn.error}
+                  </p>
+                ) : (
+                  <>
+                    <div className="review-turn-stats">
+                      <div><span>Win% lost</span><strong>{(activeTurn.winLoss * 100).toFixed(1)}%{activeTurn.uncertain ? ' (?)' : ''}</strong></div>
+                      <div><span>Margin</span><strong>±{(activeTurn.winLossMargin * 100).toFixed(1)}%</strong></div>
+                      <div><span>Spread lost</span><strong>{activeTurn.spreadLoss.toFixed(1)}</strong></div>
+                      <div><span>Best move</span><strong>{bestCandidate ? `${bestCandidate.notation} (${bestCandidate.score})` : '—'}</strong></div>
+                    </div>
+                    {activeTurn.uncertain && (
+                      <p className="review-turn-note">
+                        (?) The win-chance loss is within the simulation's margin of error — treat it as a close call.
+                      </p>
+                    )}
+                    {activeTurn.reason && <p className="review-turn-reason">{activeTurn.reason}</p>}
+                  </>
+                )}
+
+                <div className="review-turn-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!activeSnapshot || activeTurn.action !== 'play'}
+                    onClick={() => setTryMoveOpen(true)}
+                    title="Set out your own move in this position and have the engine judge it"
+                  >
+                    Try a move
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={!activeSnapshot}
+                    onClick={() => setAnalyseOpen(true)}
+                    title="Open the Analyzer at the position before this move"
+                  >
+                    Analyze from here
+                  </button>
+                </div>
+
+                {sortedCandidates.length > 0 && (
+                  <div className="review-candidates">
+                    <div className="review-candidates-head">
+                      <span>Move</span>
+                      <span>Pts</span>
+                      <span>Leave</span>
+                      <span>Win%</span>
+                      <span>Iter</span>
+                    </div>
+                    {sortedCandidates.map(candidate => (
+                      <button
+                        type="button"
+                        key={candidate.key}
+                        className={`review-candidate-row ${candidate.isPlayed ? 'played' : ''} ${previewKey === candidate.key ? 'previewing' : ''}`}
+                        onMouseEnter={() => setPreviewKey(candidate.key)}
+                        onMouseLeave={() => setPreviewKey(null)}
+                        onFocus={() => setPreviewKey(candidate.key)}
+                        onBlur={() => setPreviewKey(null)}
+                        onClick={() => setPreviewKey(candidate.key)}
+                      >
+                        <span className="review-cand-move">
+                          {candidate.notation}
+                          {candidate.isPlayed && <em>played</em>}
+                        </span>
+                        <span>{candidate.score}</span>
+                        <span>{candidate.leave || '—'}</span>
+                        <span>
+                          {formatPct(candidate.win)}
+                          {candidate.margin > 0 ? <small> ±{(candidate.margin * 100).toFixed(1)}</small> : null}
+                        </span>
+                        <span>{candidate.iterations}</span>
+                      </button>
+                    ))}
+                    <p className="review-candidates-note">
+                      Hover or focus an alternative to preview it on the board. Win% shows the simulated chance for the player to move; ± is the 95% margin of error.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <aside className="review-side">
+              <div className="review-side-head">
+                <h3>Moves</h3>
+                <span className="review-side-hint">← → step · ↑ ↓ key moves · B best</span>
+              </div>
+              <div className="review-moves" role="list">
+                {turns.map((turn, index) => {
+                  const player = game.players[turn.playerIndex];
+                  const isActive = index === activeIndex;
+                  return (
+                    <button
+                      type="button"
+                      role="listitem"
+                      key={turn.moveIndex}
+                      className={`review-move-row ${isActive ? 'active' : ''} ${turn.moveClass ? `cls-row-${turn.moveClass}` : ''}`}
+                      onClick={() => selectIndex(index)}
+                    >
+                      <span className="review-move-num">{turn.turnNumber}</span>
+                      {player && <CharacterTile player={player} mini />}
+                      <span className="review-move-main">
+                        <strong>{turn.playedNotation || turn.playedWord}</strong>
+                        {turn.playedScore > 0 && <small>+{turn.playedScore}</small>}
+                      </span>
+                      {turn.moveClass ? (
+                        <span className={`review-class-chip cls-${turn.moveClass}`} title={REVIEW_CLASS_LABELS[turn.moveClass]}>
+                          {REVIEW_CLASS_SYMBOLS[turn.moveClass]}
+                        </span>
+                      ) : (
+                        <span className="review-class-chip cls-none">—</span>
+                      )}
+                      <span className="review-move-loss">
+                        {turn.ungraded ? '—' : `${(turn.winLoss * 100).toFixed(1)}%${turn.uncertain ? ' (?)' : ''}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+          </div>
+        </>
+      )}
+
+      {analyseOpen && analyseBoard && activeSnapshot && (
+        <AnalyzerPanel
+          board={analyseBoard}
+          rack={analyseRack}
+          bagCount={activeSnapshot.bagCount}
+          onClose={() => setAnalyseOpen(false)}
+          onPreview={() => {}}
+        />
+      )}
+
+      {tryMoveOpen && activeTurn && activeTurn.action === 'play' && activeTurn.snapshot && (
+        <TryMoveModal
+          game={game}
+          turn={activeTurn}
+          onClose={() => {
+            setTryMoveOpen(false);
+            setSelectedIndex(activeIndex);
+          }}
+        />
+      )}
+    </div>
+  );
+}

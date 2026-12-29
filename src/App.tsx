@@ -5,6 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { MainMenu } from './components/Menu/MainMenu';
 import { GameBoard } from './components/GameBoard/GameBoard';
 import { GameOver } from './components/GameOver/GameOver';
+import { GameReview } from './components/GameReview/GameReview';
 import { GameSimulator } from './components/GameSimulator/GameSimulator';
 import { solverManager } from './solver/SolverManager';
 import { wordValidator } from './engine/WordValidator';
@@ -19,6 +20,11 @@ function AppContent() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showSimulator, setShowSimulator] = useState(false);
+  const [showReview, setShowReview] = useState(false);
+
+  useEffect(() => {
+    if (state.game.phase !== 'gameOver') setShowReview(false);
+  }, [state.game.phase, state.game.gameId]);
 
   useEffect(() => {
     async function init() {
@@ -69,11 +75,16 @@ function AppContent() {
       {phase === 'setup' && <MainMenu onSimulatorLaunch={() => setShowSimulator(true)} />}
       {phase === 'playing' && <GameBoard onSimulatorLaunch={() => setShowSimulator(true)} />}
       {phase === 'gameOver' && (
-        <GameOver
-          winners={state.ui.winners}
-          onNewGame={() => dispatch({ type: 'CLEAR_GAME' })}
-          onMainMenu={() => dispatch({ type: 'CLEAR_GAME' })}
-        />
+        showReview ? (
+          <GameReview onClose={() => setShowReview(false)} />
+        ) : (
+          <GameOver
+            winners={state.ui.winners}
+            onNewGame={() => { setShowReview(false); dispatch({ type: 'CLEAR_GAME' }); }}
+            onMainMenu={() => { setShowReview(false); dispatch({ type: 'CLEAR_GAME' }); }}
+            onReview={() => setShowReview(true)}
+          />
+        )
       )}
     </div>
   );

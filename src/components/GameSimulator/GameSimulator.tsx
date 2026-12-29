@@ -2,8 +2,15 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { BoardGrid } from '../Board/BoardGrid';
 import { GameSimulationRunner, SPEED_MS, type Speed } from '../../ai/GameSimulationRunner';
 import type { GameReport, BatchResult, TurnRecord } from '../../ai/GameReporter';
-import type { Player } from '../../types/Player';
-import { createPlayer, difficultyAiName } from '../../types/Player';
+import type { Player, BotId } from '../../types/Player';
+import {
+  BOT_PERSONAS,
+  BOT_BY_ID,
+  assignBotDisplayNames,
+  createBotPlayer,
+  playerSkillLabel,
+} from '../../types/Player';
+import { CharacterTile } from '../CharacterTile/CharacterTile';
 
 interface GameSimulatorProps {
   onBack: () => void;
@@ -14,10 +21,8 @@ type SimPhase = 'config' | 'running' | 'paused' | 'complete' | 'batch';
 export function GameSimulator({ onBack }: GameSimulatorProps) {
   const [phase, setPhase] = useState<SimPhase>('config');
   const [speed, setSpeed] = useState<Speed>('normal');
-  const [playerConfigs, setPlayerConfigs] = useState<{ name: string; difficulty: string }[]>([
-    { name: difficultyAiName('expert'), difficulty: 'expert' },
-    { name: difficultyAiName('intermediate'), difficulty: 'intermediate' },
-  ]);
+  const [botIds, setBotIds] = useState<BotId[]>(['hasty-hazel', 'better-beatrice']);
+  const botDisplayNames = assignBotDisplayNames(botIds);
   const [batchCount, setBatchCount] = useState(10);
   const [seedInput, setSeedInput] = useState('');
   const [lastSeed, setLastSeed] = useState<number | null>(null);
@@ -39,10 +44,9 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
   }, []);
 
   const buildPlayers = useCallback((): Player[] => {
-    return playerConfigs.map((cfg, i) =>
-      createPlayer(cfg.name, 'computer', cfg.difficulty as any)
-    );
-  }, [playerConfigs]);
+    const names = assignBotDisplayNames(botIds);
+    return botIds.map((botId, i) => createBotPlayer(botId, names[i]));
+  }, [botIds]);
 
   const parseSeed = useCallback((): number => {
     const trimmed = seedInput.trim();
@@ -156,20 +160,16 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     forceRender(n => n + 1);
   }, []);
 
-  const toggleDifficulty = useCallback((index: number) => {
-    setPlayerConfigs(prev => prev.map((p, i) => {
-      if (i !== index) return p;
-      const cycle: Record<string, string> = { beginner: 'intermediate', intermediate: 'expert', expert: 'beginner' };
-      return { ...p, difficulty: cycle[p.difficulty] ?? 'expert' };
-    }));
+  const setBotAt = useCallback((index: number, botId: BotId) => {
+    setBotIds(prev => prev.map((id, i) => (i === index ? botId : id)));
   }, []);
 
   const addPlayer = useCallback(() => {
-    setPlayerConfigs(prev => [...prev, { name: difficultyAiName('expert'), difficulty: 'expert' }]);
+    setBotIds(prev => [...prev, 'steady-steve']);
   }, []);
 
   const removePlayer = useCallback((index: number) => {
-    setPlayerConfigs(prev => prev.filter((_, i) => i !== index));
+    setBotIds(prev => prev.filter((_, i) => i !== index));
   }, []);
 
   const currentState = runnerRef.current?.currentState;
@@ -187,23 +187,33 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
         <div className="sim-config">
           <div className="sim-config-section">
             <h3>Players</h3>
-            {playerConfigs.map((p, i) => (
-              <div key={i} className="sim-player-row">
-                <input
-                  className="input"
-                  value={p.name}
-                  onChange={e => setPlayerConfigs(prev => prev.map((pc, j) => j === i ? { ...pc, name: e.target.value } : pc))}
-                  placeholder={`Player ${i + 1}`}
-                />
-                <button className="btn btn-secondary sim-diff-btn" onClick={() => toggleDifficulty(i)}>
-                  {p.difficulty}
-                </button>
-                {playerConfigs.length > 2 && (
-                  <button className="btn btn-danger sim-remove-btn" onClick={() => removePlayer(i)}>✕</button>
-                )}
-              </div>
-            ))}
-            {playerConfigs.length < 4 && (
+            {botIds.map((botId, i) => {
+              const bot = BOT_BY_ID[botId];
+              return (
+                <div key={i} className="sim-player-row">
+                  <CharacterTile player={{ type: 'computer', name: bot.name, botId }} mini />
+                  <span className="sim-player-locked-name" title="Bot names are fixed">
+                    🔒 {botDisplayNames[i]}
+                  </span>
+                  <select
+                    className="select sim-bot-select"
+                    aria-label={`Choose bot for player ${i + 1}`}
+                    value={botId}
+                    onChange={e => setBotAt(i, e.target.value as BotId)}
+                  >
+                    {BOT_PERSONAS.map(option => (
+                      <option key={option.id} value={option.id}>
+                        {option.emoji} {option.name} — {option.skill} · {option.rating}
+                      </option>
+                    ))}
+                  </select>
+                  {botIds.length > 2 && (
+                    <button className="btn btn-danger sim-remove-btn" onClick={() => removePlayer(i)}>✕</button>
+                  )}
+                </div>
+              );
+            })}
+            {botIds.length < 4 && (
               <button className="btn btn-ghost" onClick={addPlayer}>+ Add Player</button>
             )}
           </div>
@@ -289,8 +299,9 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
               <h3>Scores</h3>
               {game.players.map((p, i) => (
                 <div key={i} className={`sim-score-row ${i === game.currentPlayerIndex ? 'active' : ''}`}>
+                  <CharacterTile player={p} mini />
                   <span className="sim-player-name">{p.name}</span>
-                  <span className="sim-diff-badge">{p.difficulty}</span>
+                  <span className="sim-diff-badge">{playerSkillLabel(p)}</span>
                   <span className="sim-score-value">{p.score}</span>
                 </div>
               ))}

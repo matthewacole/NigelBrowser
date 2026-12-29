@@ -169,8 +169,10 @@ function hooksWithWolges(rows: string[]): HookInfo[] {
 interface RawSimCandidate {
   static_equity?: number;
   n?: number;
-  win?: { mean?: number };
-  equity?: { mean?: number };
+  win?: { mean?: number; variance?: number };
+  equity?: { mean?: number; variance?: number };
+  spread?: { mean?: number; variance?: number };
+  state?: string;
   play?: {
     down?: boolean;
     lane?: number;
@@ -192,7 +194,7 @@ function simulateWithWolges(message: Extract<SolverWorkerRequest, { type: 'simul
     leave: 'noleave',
     rules: 'CrosswordGame',
     scores: message.scores,
-    turn: 0,
+    turn: message.turn ?? 0,
     zero_turns: message.zeroTurns ?? 0,
     pass_turns: message.passTurns ?? 0,
     known: [],
@@ -245,7 +247,9 @@ function simulateWithWolges(message: Extract<SolverWorkerRequest, { type: 'simul
           score: play.score ?? 0,
         },
         win: candidate.win?.mean ?? 0.5,
+        winVariance: candidate.win?.variance,
         equity: candidate.equity?.mean ?? 0,
+        spread: candidate.spread?.mean,
         staticEquity: candidate.static_equity,
         iterations: candidate.n ?? 0,
       });

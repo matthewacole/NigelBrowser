@@ -1,5 +1,5 @@
 import type { SolverCandidate } from '../types/AI';
-import type { Difficulty } from '../types/Player';
+import type { BotId, Difficulty } from '../types/Player';
 import type { Tile } from '../types/Tile';
 import type { BoardSquare } from '../types/BoardSquare';
 import type { Move, PlacedTile } from '../types/Move';
@@ -24,6 +24,8 @@ export interface RankedCandidate {
 
 export interface AIPlanContext {
   difficulty: Difficulty;
+  /** Bot persona when the opponent was chosen from the New Game roster. */
+  botId?: BotId | null;
   rack: Tile[];
   bagCount: number;
   rng?: RNG;
@@ -155,6 +157,61 @@ function chooseByDifficulty(
   return pickFromBand(ranked, 0, 0.25, rng);
 }
 
+/**
+ * Six bot personas sit on top of the three legacy difficulty tiers.
+ * Legacy (`botId` absent) paths are intentionally unchanged so saved games and
+ * seeded benchmark ordering behave exactly as before.
+ */
+function chooseByBot(
+  ranked: RankedCandidate[],
+  botId: BotId,
+  bagCount: number,
+  rng: RNG
+): RankedCandidate {
+  const endgame = bagCount === 0;
+  const roll = rng();
+
+  switch (botId) {
+    case 'beginner-bella': {
+      // Novice Nina: weakest bands, but still stumbles into a decent play now and then.
+      const top = endgame ? 0.06 : 0.02;
+      const solid = endgame ? 0.16 : 0.08;
+      const weak = endgame ? 0.34 : 0.28;
+      if (roll < top) return pickFromBand(ranked, 0.86, null, rng);
+      if (roll < top + solid) return pickFromBand(ranked, 0.55, 0.86, rng);
+      if (roll < top + solid + weak) return pickFromBand(ranked, 0.25, 0.55, rng);
+      return pickFromBand(ranked, 0, 0.25, rng);
+    }
+    case 'basic-barry': {
+      // Casual Carl: stronger beginner — reaches good moves more often than Nina.
+      const top = endgame ? 0.14 : 0.07;
+      const solid = endgame ? 0.30 : 0.24;
+      const weak = endgame ? 0.36 : 0.40;
+      if (roll < top) return pickFromBand(ranked, 0.88, null, rng);
+      if (roll < top + solid) return pickFromBand(ranked, 0.60, 0.88, rng);
+      if (roll < top + solid + weak) return pickFromBand(ranked, 0.30, 0.60, rng);
+      return pickFromBand(ranked, 0, 0.30, rng);
+    }
+    case 'better-beatrice':
+      // Intermediate Ivy plays exactly like the legacy intermediate tier.
+      return chooseByDifficulty(ranked, 'intermediate', bagCount, rng);
+    case 'steady-steve': {
+      // Advanced Arthur: strong static play with occasional slips.
+      const slip = endgame ? 0.04 : 0.08;
+      if (roll < 1 - slip) return pickFromBand(ranked, 0.90, null, rng);
+      if (roll < 1 - slip / 3) return pickFromBand(ranked, 0.65, 0.90, rng);
+      return pickFromBand(ranked, 0.35, 0.65, rng);
+    }
+    case 'hasty-hazel':
+      // Expert Evelyn: always the best static + leave move, no simulation.
+      return ranked[0];
+    case 'nigel':
+    default:
+      // Nigel: best static + leave; the caller supplies the simulation winner when available.
+      return ranked[0];
+  }
+}
+
 /** Pick low-utility tiles to exchange, keeping flexible/high-value tiles when possible. */
 export function chooseExchangeTileIds(
   rack: Tile[],
@@ -205,7 +262,8 @@ export function chooseAIPlan(
   }
 
   let selected: RankedCandidate | undefined;
-  if (difficulty === 'expert' && context.preferred) {
+  const allowsPreferred = context.botId ? context.botId === 'nigel' : difficulty === 'expert';
+  if (allowsPreferred && context.preferred) {
     selected = ranked.find(row =>
       row.candidate.word === context.preferred!.word &&
       row.candidate.row === context.preferred!.row &&
@@ -213,7 +271,9 @@ export function chooseAIPlan(
       row.candidate.score === context.preferred!.score
     );
   }
-  selected ??= chooseByDifficulty(ranked, difficulty, bagCount, rng);
+  selected ??= context.botId
+    ? chooseByBot(ranked, context.botId, bagCount, rng)
+    : chooseByDifficulty(ranked, difficulty, bagCount, rng);
   const ordered = [
     selected,
     ...ranked.filter(row => row !== selected),

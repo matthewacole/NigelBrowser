@@ -1,6 +1,7 @@
 import type { AppState } from '../state/gameReducer';
 import { calculateFinalScores } from '../state/gameReducer';
 import { TILE_DISTRIBUTION } from '../types/Constants';
+import { playerSkillLabel } from '../types/Player';
 
 export const TOTAL_TILES = Object.values(TILE_DISTRIBUTION).reduce((sum, info) => sum + info.count, 0);
 
@@ -75,7 +76,7 @@ export function generateReport(state: AppState, turnRecords: TurnRecord[]): Game
       : 0;
     return {
       name: p.name,
-      difficulty: p.difficulty ?? 'human',
+      difficulty: playerSkillLabel(p),
       score: finalScores.get(p.id) ?? p.score,
       wordsPlayed,
       bingos,

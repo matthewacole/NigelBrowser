@@ -1,4 +1,4 @@
-import type { GameState, AnalyzedMove, MoveFeedback } from '../types/GameState';
+import type { GameState, AnalyzedMove, MoveFeedback, MoveSnapshot } from '../types/GameState';
 import type { Player } from '../types/Player';
 import type { Move } from '../types/Move';
 import { TileBag } from '../engine/TileBag';
@@ -7,9 +7,21 @@ import { RACK_SIZE, SCORELESS_TURNS_PER_PLAYER } from '../types/Constants';
 import { createStandardBoard } from '../types/BoardSquare';
 import { debugLogger, type DebugCategory } from '../utils/DebugLogger';
 import { createRng, randomSeed } from '../utils/random';
+import { boardToRows } from '../utils/boardRows';
 
 function cloneBoardRows(board: GameState['board']): GameState['board'] {
   return board.map(row => row.slice());
+}
+
+function captureMoveSnapshot(game: GameState): MoveSnapshot {
+  const player = game.players[game.currentPlayerIndex];
+  return {
+    rows: boardToRows(game.board),
+    rack: player ? player.rack.map(tile => tile.letter) : [],
+    scores: game.players.map(p => p.score),
+    bagCount: game.bag.count,
+    zeroTurns: game.scorelessTurns,
+  };
 }
 
 /**
@@ -184,6 +196,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
       const playerIndex = newGame.currentPlayerIndex;
       const player = newGame.players[playerIndex];
       const move = action.move;
+      const snapshot = captureMoveSnapshot(newGame);
 
       player.score += move.score;
       player.consecutivePasses = 0;
@@ -229,9 +242,11 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
             letter: pt.tile.letter,
             score: pt.tile.score,
           })),
+          direction: move.direction,
         },
         scoreGained: move.score,
         turnNumber: newGame.turnNumber,
+        snapshot,
       });
 
       const isBingo = move.isBingo;
@@ -304,6 +319,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
 
       const tiles = player.rack.filter(t => action.tileIds.includes(t.id));
       if (tiles.length === 0 || newGame.bag.isEmpty) return state;
+      const snapshot = captureMoveSnapshot(newGame);
 
       for (const t of tiles) {
         const idx = player.rack.findIndex(rt => rt.id === t.id);
@@ -330,6 +346,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
         action: { type: 'exchange', tileCount: tiles.length },
         scoreGained: 0,
         turnNumber: newGame.turnNumber,
+        snapshot,
       });
 
       const desc = `${player.name} exchanged ${tiles.length} tile(s)`;
@@ -362,6 +379,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
       const newGame = cloneGameState(state.game);
       const playerIndex = newGame.currentPlayerIndex;
       const player = newGame.players[playerIndex];
+      const snapshot = captureMoveSnapshot(newGame);
       player.consecutivePasses += 1;
       newGame.scorelessTurns += 1;
 
@@ -372,6 +390,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
         action: { type: 'pass' },
         scoreGained: 0,
         turnNumber: newGame.turnNumber,
+        snapshot,
       });
 
       const desc = `${player.name} passed`;
