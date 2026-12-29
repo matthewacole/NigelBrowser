@@ -1021,6 +1021,12 @@ html {
     gap: 4px;
   }
 
+  /* Keep all 7 rack tiles on screen on narrow phones. */
+  .rack-tiles .tile {
+    width: clamp(28px, calc((100vw - 50px) / 7), 44px) !important;
+    height: clamp(28px, calc((100vw - 50px) / 7), 44px) !important;
+  }
+
   .tile {
     transition: transform 0.1s, box-shadow 0.1s;
   }
@@ -1629,4 +1635,291 @@ html {
   .tile {
     cursor: default;
   }
+}
+
+/* ========== Word Definitions in Move Log ========== */
+
+.word-definition-trigger {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 1px dotted var(--text-muted);
+  border-radius: 0;
+  color: var(--text-primary);
+  cursor: help;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0 1px;
+  touch-action: manipulation;
+}
+
+.word-definition-trigger:hover,
+.word-definition-trigger:focus-visible,
+.word-definition-trigger[aria-expanded="true"] {
+  color: var(--accent-purple);
+  border-bottom-color: var(--accent-purple);
+  outline: none;
+}
+
+.move-played-words {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+
+.move-word-item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.move-word-sep {
+  color: var(--text-secondary);
+}
+
+.move-score {
+  color: var(--accent-gold);
+  font-weight: 700;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.definition-popover {
+  background: var(--modal-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.32);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 1100;
+}
+
+.definition-header {
+  align-items: baseline;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+
+.definition-word {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.definition-phonetic {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.definition-body {
+  overflow-y: auto;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  min-height: 0;
+}
+
+.definition-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.definition-loading {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.definition-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.definition-offline,
+.definition-error {
+  color: var(--accent-red);
+}
+
+.definition-meaning + .definition-meaning {
+  margin-top: 8px;
+}
+
+.definition-pos {
+  color: var(--accent-purple);
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+  text-transform: uppercase;
+}
+
+.definition-list {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.definition-list li + li {
+  margin-top: 4px;
+}
+
+.definition-example {
+  color: var(--text-muted);
+  display: block;
+  font-style: italic;
+  margin-top: 2px;
+}
+
+.definition-retry {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  margin-top: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
+.definition-source {
+  border-top: 1px solid var(--border-color);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 4px 12px;
+  text-align: right;
+}
+
+/* ========== Touch / Tap-to-place Mode ========== */
+
+.board-grid-wrapper[data-input-mode="touch"] .board-cell {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.board-grid-wrapper[data-input-mode="touch"] .board-cell.tap-target:not(.occupied) {
+  box-shadow: inset 0 0 0 1px rgba(124, 58, 237, 0.45);
+}
+
+.board-grid-wrapper[data-input-mode="touch"] .board-cell.tap-target:not(.occupied):active {
+  background: rgba(124, 58, 237, 0.25) !important;
+}
+
+.board-grid-wrapper[data-input-mode="touch"] .tile {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rack-tap-mode .tile {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+.board-grid,
+.rack {
+  -webkit-touch-callout: none;
+}
+
+@media (hover: none) {
+  .tile:hover {
+    transform: none;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  }
+
+  .tile.selected:hover {
+    box-shadow: 0 0 0 2px var(--accent-purple), 0 3px 8px var(--tile-shadow);
+  }
+
+  .tile.empty:hover {
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+button,
+.btn {
+  touch-action: manipulation;
+}
+
+.rack-tap-mode .tile.selected {
+  transform: translateY(-6px);
+  box-shadow: 0 0 0 3px var(--accent-purple), 0 6px 14px var(--tile-shadow);
+}
+
+.rack-tap-mode::after {
+  color: var(--text-muted);
+  content: "Tap a tile, then tap a square";
+  display: block;
+  font-size: 10px;
+  margin-top: 4px;
+  text-align: center;
+}
+
+@media (max-width: 767px) {
+  .board-container-mobile {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    overflow-y: auto;
+    padding: 4px 0;
+  }
+
+  .board-container-mobile .board-grid-wrapper {
+    margin: auto 0;
+    width: 100%;
+  }
+
+  .board-container-mobile .preview-bar {
+    position: static;
+    margin-top: 6px;
+    white-space: normal;
+  }
+
+  .board-container-mobile .board-actions {
+    position: static;
+    margin-top: 8px;
+  }
+
+  .definition-popover {
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+  }
+
+  .word-definition-trigger {
+    padding: 3px 2px;
+  }
+}
+
+/* ========== Simulator Batch Progress ========== */
+
+.batch-progress-track {
+  background: var(--bg-surface);
+  border-radius: 999px;
+  height: 8px;
+  margin-top: 8px;
+  overflow: hidden;
+  width: 100%;
+}
+
+.batch-progress-fill {
+  background: linear-gradient(90deg, var(--accent-purple), var(--accent-blue));
+  height: 100%;
+  transition: width 0.2s ease;
 }

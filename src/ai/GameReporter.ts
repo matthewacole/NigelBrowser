@@ -1,4 +1,5 @@
 import type { AppState } from '../state/gameReducer';
+import { calculateFinalScores } from '../state/gameReducer';
 import { TILE_DISTRIBUTION } from '../types/Constants';
 
 export const TOTAL_TILES = Object.values(TILE_DISTRIBUTION).reduce((sum, info) => sum + info.count, 0);
@@ -10,6 +11,14 @@ export interface TurnRecord {
   word: string;
   score: number;
   isBingo: boolean;
+  /** Number of solver candidates rejected by engine/dictionary validation before the chosen action. */
+  candidateErrors?: number;
+  /** True when a play was chosen only after rejecting one or more invalid candidates. */
+  fallbackPlay?: boolean;
+  /** True when the AI passed only after rejecting invalid candidates (not a normal scoreless pass). */
+  fallbackPass?: boolean;
+  /** Safety check: should always be false (illegal moves are never committed). */
+  illegalMove?: boolean;
 }
 
 export interface PlayerReport {
@@ -30,22 +39,33 @@ export interface GameReport {
   longestWord: string;
   totalBingos: number;
   bingoBreakdown: { player: string; words: string[] }[];
+  /** Percentage of the 98 tiles that have left the bag (placed or on racks). */
   bagUsagePercent: number;
+  /** Tiles still in the bag at game end (precise source for tile usage). */
+  bagRemaining: number;
+  /** False when the game hit the safety turn limit instead of ending normally. */
+  completed: boolean;
 }
 
 export interface BatchResult {
   games: GameReport[];
   totalGames: number;
+  completedGames: number;
   winCounts: Record<string, number>;
   avgScores: Record<string, number>;
   avgTurnsPerGame: number;
   avgBingosPerGame: number;
   avgScorePerGame: number;
   avgBagUsage: number;
+  totalIllegalMoves: number;
+  totalFallbackPasses: number;
 }
 
 export function generateReport(state: AppState, turnRecords: TurnRecord[]): GameReport {
   const game = state.game;
+  // Final scores include end-of-game rack adjustments (same values the Game
+  // Over screen and winner list use).
+  const finalScores = new Map(calculateFinalScores(game).map(r => [r.player.id, r.finalScore]));
   const players: PlayerReport[] = game.players.map((p, i) => {
     const playerTurns = turnRecords.filter(t => t.playerIndex === i && t.action === 'play');
     const wordsPlayed = playerTurns.map(t => t.word);
@@ -56,7 +76,7 @@ export function generateReport(state: AppState, turnRecords: TurnRecord[]): Game
     return {
       name: p.name,
       difficulty: p.difficulty ?? 'human',
-      score: p.score,
+      score: finalScores.get(p.id) ?? p.score,
       wordsPlayed,
       bingos,
       avgWordScore,
@@ -96,6 +116,8 @@ export function generateReport(state: AppState, turnRecords: TurnRecord[]): Game
     totalBingos,
     bingoBreakdown: Object.entries(bingoBreakdown).map(([player, words]) => ({ player, words })),
     bagUsagePercent,
+    bagRemaining: game.bag.count,
+    completed: game.phase !== 'playing',
   };
 }
 
@@ -106,8 +128,12 @@ export function aggregateBatch(reports: GameReport[]): BatchResult {
   let totalBingos = 0;
   let totalScoreSum = 0;
   let totalBagUsage = 0;
+  let totalIllegalMoves = 0;
+  let totalFallbackPasses = 0;
 
   for (const report of reports) {
+    totalIllegalMoves += report.turns.filter(t => t.illegalMove).length;
+    totalFallbackPasses += report.turns.filter(t => t.fallbackPass).length;
     const winner = report.players.reduce(
       (best, p) => (p.score > best.score ? p : best),
       { name: '', score: -1, difficulty: '', wordsPlayed: [], bingos: 0, avgWordScore: 0, rackAtEnd: [] }
@@ -134,11 +160,14 @@ export function aggregateBatch(reports: GameReport[]): BatchResult {
   return {
     games: reports,
     totalGames: reports.length,
+    completedGames: reports.filter(r => r.completed).length,
     winCounts,
     avgScores,
-    avgTurnsPerGame: Math.round(totalTurns / reports.length),
-    avgBingosPerGame: Math.round(totalBingos / reports.length * 10) / 10,
-    avgScorePerGame: Math.round(totalScoreSum / reports.length),
-    avgBagUsage: Math.round(totalBagUsage / reports.length),
+    avgTurnsPerGame: reports.length ? Math.round(totalTurns / reports.length) : 0,
+    avgBingosPerGame: reports.length ? Math.round(totalBingos / reports.length * 10) / 10 : 0,
+    avgScorePerGame: reports.length ? Math.round(totalScoreSum / reports.length) : 0,
+    avgBagUsage: reports.length ? Math.round(totalBagUsage / reports.length) : 0,
+    totalIllegalMoves,
+    totalFallbackPasses,
   };
 }

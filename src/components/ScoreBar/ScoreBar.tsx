@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import type { Player } from '../../types/Player';
 import type { RecordedMove, GameState } from '../../types/GameState';
 import { difficultyDisplayName } from '../../types/Player';
+import { MoveLogEntries } from '../MoveLog/MoveLogEntries';
 
 interface ScoreBarProps {
   players: Player[];
@@ -78,11 +79,19 @@ function ComputerScore({ isThinking, score }: { isThinking: boolean; score: numb
 export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory, onSettingsClick, bagCount }: ScoreBarProps) {
   const [showMoveLog, setShowMoveLog] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!showMoveLog) return;
     const handleClick = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+      const target = e.target as Element | null;
+      // Definitions are rendered in a portal, so clicks inside the popover
+      // must not be treated as an outside click that closes the move log.
+      if (target?.closest?.('[data-definition-popover]')) return;
+      // Taps on the score bar itself are handled by its onClick toggle;
+      // closing here too would immediately reopen on the following click.
+      if (barRef.current && target && barRef.current.contains(target)) return;
+      if (dropdownRef.current && !dropdownRef.current.contains(target as Node)) {
         setShowMoveLog(false);
       }
     };
@@ -91,7 +100,22 @@ export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory,
   }, [showMoveLog]);
 
   return (
-    <div className="score-bar" onClick={() => setShowMoveLog(!showMoveLog)}>
+    <div
+      className="score-bar"
+      ref={barRef}
+      role="button"
+      tabIndex={0}
+      aria-expanded={showMoveLog}
+      aria-label="Scores and move log"
+      onClick={() => setShowMoveLog(!showMoveLog)}
+      onKeyDown={e => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setShowMoveLog(v => !v);
+        }
+      }}
+    >
       <div className="score-bar-players">
         {players.map((player, idx) => (
           <div
@@ -125,34 +149,18 @@ export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory,
       </button>
 
       {showMoveLog && (
-        <div className="score-bar-dropdown" ref={dropdownRef}>
+        <div
+          className="score-bar-dropdown"
+          ref={dropdownRef}
+          onClick={e => e.stopPropagation()}
+        >
           <div className="score-bar-dropdown-header">Move Log</div>
           <div className="score-bar-dropdown-body">
             {moveHistory.length === 0 ? (
               <div className="score-bar-dropdown-empty">No moves yet</div>
             ) : (
               <div className="score-bar-dropdown-list">
-                {[...moveHistory].reverse().map((record, i) => {
-                  const player = players[record.playerIndex];
-                  const pName = player?.name ?? '?';
-                  let label = '';
-                  let text = '';
-                  let cls = '';
-                  if (record.action.type === 'play') {
-                    label = 'PLAY'; text = `${record.action.word} +${record.scoreGained}`; cls = 'play';
-                  } else if (record.action.type === 'exchange') {
-                    label = 'EXCH'; text = `${record.action.tileCount} tiles`; cls = 'exchange';
-                  } else {
-                    label = 'PASS'; cls = 'pass';
-                  }
-                  return (
-                    <div key={i} className={`score-bar-move-row ${cls}`}>
-                      <span className="score-bar-move-player">{pName}</span>
-                      <span className={`score-bar-move-badge ${cls}`}>{label}</span>
-                      {text && <span className="score-bar-move-text">{text}</span>}
-                    </div>
-                  );
-                })}
+                <MoveLogEntries moveHistory={moveHistory} players={players} variant="mobile" />
               </div>
             )}
           </div>

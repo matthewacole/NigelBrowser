@@ -10,6 +10,7 @@ interface BoardCellProps {
   dropFlash?: { row: number; col: number; success: boolean } | null;
   isDropTarget?: boolean;
   dropValid?: boolean;
+  isTapTarget?: boolean;
   onClick?: () => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onPointerEnter?: () => void;
@@ -42,6 +43,7 @@ export function BoardCell({
   dropFlash,
   isDropTarget,
   dropValid,
+  isTapTarget,
   onClick,
   onPointerDown,
   onPointerEnter,
@@ -54,6 +56,7 @@ export function BoardCell({
 
   let className = 'board-cell';
   if (isDropTarget) className += dropValid ? ' drop-valid' : ' drop-invalid';
+  if (isTapTarget) className += ' tap-target';
   if (hasTile) className += ' occupied';
 
   const premiumLabel = !hasTile && bonus !== 'normal' && bonusDisplayText(bonus);
@@ -78,6 +81,8 @@ export function BoardCell({
       onPointerDown={onPointerDown}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      data-row={square.row}
+      data-col={square.col}
     >
       {!hasTile && bonus !== 'normal' && (
         <span

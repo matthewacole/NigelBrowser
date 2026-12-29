@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useGame } from '../../state/GameContext';
 import { GameSetup } from './GameSetup';
 import { wordValidator } from '../../engine/WordValidator';
+import { lookupDefinition, normalizeDefinitionWord, type DefinitionResult } from '../../services/definitionService';
 import { FallingTiles } from './FallingTiles';
 import { Settings } from '../Settings/Settings';
 import type { Player } from '../../types/Player';
@@ -132,11 +133,58 @@ export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
 function DictionaryContent({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<string | null>(null);
+  const [definition, setDefinition] = useState<DefinitionResult | null>(null);
+  const [requestId, setRequestId] = useState(0);
 
   const checkWord = () => {
-    if (!query.trim()) return;
-    const valid = wordValidator.isValidWord(query.trim());
-    setResult(valid ? `${query.toUpperCase()} is valid` : `${query.toUpperCase()} is not valid`);
+    const word = normalizeDefinitionWord(query);
+    if (!word) return;
+    const valid = wordValidator.isValidWord(word);
+    setResult(valid ? `${word} is valid` : `${word} is not valid`);
+    const current = requestId + 1;
+    setRequestId(current);
+    setDefinition({ word, status: 'loading' });
+    lookupDefinition(word).then(next => {
+      setDefinition(prev => (prev && prev.word === word ? next : prev));
+    });
+  };
+
+  const renderDefinition = () => {
+    if (!definition) return null;
+    if (definition.status === 'loading') {
+      return <div className="definition-status definition-loading">Looking up definition…</div>;
+    }
+    if (definition.status === 'found') {
+      return (
+        <div className="dictionary-definition">
+          {definition.entries?.slice(0, 1).map((entry, entryIndex) => (
+            <div key={entryIndex} className="definition-entries">
+              {entry.meanings.slice(0, 2).map((meaning, meaningIndex) => (
+                <div key={meaningIndex} className="definition-meaning">
+                  {meaning.partOfSpeech && <span className="definition-pos">{meaning.partOfSpeech}</span>}
+                  <ol className="definition-list">
+                    {meaning.definitions.slice(0, 2).map((item, defIndex) => (
+                      <li key={defIndex}>
+                        <span>{item.definition}</span>
+                        {item.example && <span className="definition-example">“{item.example}”</span>}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      );
+    }
+    if (definition.status === 'not-found') {
+      return <div className="definition-status">No definition found in the online dictionary.</div>;
+    }
+    return (
+      <div className={`definition-status ${definition.status === 'offline' ? 'definition-offline' : 'definition-error'}`}>
+        {definition.message ?? 'Definition unavailable.'}
+      </div>
+    );
   };
 
   return (
@@ -153,8 +201,9 @@ function DictionaryContent({ onClose }: { onClose: () => void }) {
         />
         <button className="btn btn-primary" onClick={checkWord}>Look Up</button>
       </div>
-      {result && <p>{result}</p>}
-      <button className="btn btn-secondary" onClick={onClose}>Close</button>
+      {result && <p style={{ fontWeight: 600 }}>{result}</p>}
+      {renderDefinition()}
+      <button className="btn btn-secondary" onClick={onClose} style={{ marginTop: 12 }}>Close</button>
     </div>
   );
 }
@@ -166,10 +215,13 @@ function TutorialContent({ onClose }: { onClose: () => void }) {
       <p>Score the most points by forming words on the 15×15 board.</p>
       <h3>How to Play</h3>
       <ul>
-        <li>Drag tiles from your rack onto the board</li>
+        <li>On a computer, drag tiles from your rack onto the board</li>
+        <li>On a phone or tablet, tap a rack tile to select it, then tap an empty square to place it</li>
+        <li>Tap or drag a placed tile to take it back; use <strong>Recall</strong> to return all staged tiles</li>
         <li>Words must read left-to-right or top-to-bottom</li>
         <li>Each new word must connect to existing tiles</li>
         <li>Press <strong>Play</strong> to submit your move</li>
+        <li>Hover, focus, or tap a played word in the Move Log to see its definition</li>
       </ul>
       <h3>Scoring</h3>
       <ul>
@@ -180,9 +232,9 @@ function TutorialContent({ onClose }: { onClose: () => void }) {
       </ul>
       <h3>AI Opponents</h3>
       <ul>
-        <li><strong>Beginner</strong> — Picks the worst valid move</li>
-        <li><strong>Intermediate</strong> — Picks a middle-ranked move</li>
-        <li><strong>Expert Nigel</strong> — Picks the best possible move</li>
+        <li><strong>Beginner</strong> — Usually plays weaker moves (low-to-mid quality) with the occasional good find</li>
+        <li><strong>Intermediate</strong> — Usually plays solid moves, sometimes weaker or near-best moves</li>
+        <li><strong>Expert Nigel</strong> — Almost always plays the strongest move, accounting for the tiles left on the rack</li>
       </ul>
       <button className="btn btn-secondary" onClick={onClose}>Close</button>
     </div>

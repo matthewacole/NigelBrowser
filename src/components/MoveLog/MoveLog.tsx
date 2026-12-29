@@ -1,5 +1,5 @@
-import { useRef } from 'react';
 import type { RecordedMove, GameState } from '../../types/GameState';
+import { MoveLogEntries } from './MoveLogEntries';
 
 interface MoveLogProps {
   moveHistory: RecordedMove[];
@@ -20,37 +20,7 @@ export function MoveLog({ moveHistory, players }: MoveLogProps) {
     <div className="move-log">
       <h3>Move Log</h3>
       <div className="move-list">
-        {[...moveHistory].reverse().map((record, idx) => {
-          const player = players[record.playerIndex];
-          const pName = player?.name ?? '?';
-          let actionLabel = '';
-          let actionText = '';
-          let actionClass = '';
-
-          if (record.action.type === 'play') {
-            actionLabel = 'PLAY';
-            actionText = `${record.action.word} +${record.scoreGained}`;
-            actionClass = 'play';
-          } else if (record.action.type === 'exchange') {
-            actionLabel = 'EXCH';
-            actionText = `${record.action.tileCount} tiles`;
-            actionClass = 'exchange';
-          } else {
-            actionLabel = 'PASS';
-            actionText = '';
-            actionClass = 'pass';
-          }
-
-          const isNewest = idx === 0;
-
-          return (
-            <div key={idx} className={`move-row ${actionClass} ${isNewest ? 'new-entry' : ''}`}>
-              <span className="move-player">{pName}</span>
-              <span className={`move-badge ${actionClass}`}>{actionLabel}</span>
-              {actionText && <span className="move-text">{actionText}</span>}
-            </div>
-          );
-        })}
+        <MoveLogEntries moveHistory={moveHistory} players={players} variant="desktop" />
       </div>
     </div>
   );

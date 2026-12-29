@@ -21,21 +21,28 @@ export function Tile({
   size = 44,
   style,
 }: TileProps) {
+  const letterSize = Math.max(11, Math.round(size * 0.42));
+  const scoreSize = Math.max(7, Math.round(size * 0.2));
+
   return (
     <div
       className={`tile ${isSelected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${justPlaced ? 'just-placed' : ''}`}
       style={{
         width: size,
         height: size,
-        touchAction: 'none',
+        touchAction: 'manipulation',
         cursor: isDragging ? 'grabbing' : 'grab',
         ...style,
       }}
       onClick={onClick}
       onPointerDown={onPointerDown}
+      onContextMenu={e => e.preventDefault()}
+      role={onClick ? 'button' : undefined}
+      aria-label={`${tile.letter} ${tile.score}${isSelected ? ' selected' : ''}`}
+      aria-pressed={onClick ? !!isSelected : undefined}
     >
-      <span className="tile-letter">{tile.letter}</span>
-      <span className="tile-score">{tile.score}</span>
+      <span className="tile-letter" style={{ fontSize: letterSize }}>{tile.letter}</span>
+      <span className="tile-score" style={{ fontSize: scoreSize }}>{tile.score}</span>
     </div>
   );
 }

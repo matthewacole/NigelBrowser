@@ -21,7 +21,7 @@ interface GameBoardProps {
 
 export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const { state, dispatch, attemptPlay, exchangeTiles, pass: passTurn, forfeit } = useGame();
-  const { isMobile, isTablet } = useResponsive();
+  const { isMobile, isTablet, isTouchDevice } = useResponsive();
   const sidebarWidth = isMobile ? 0 : isTablet ? 220 : 280;
   const boardPadding = isMobile ? 4 : 32;
   const [showExchange, setShowExchange] = useState(false);
@@ -87,6 +87,15 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
     setSelectedTileId(prev => prev === tile.id ? null : tile.id);
   }, []);
 
+  const handleSelectRackTile = useCallback((tile: TileType | null) => {
+    setSelectedTileId(tile?.id ?? null);
+  }, []);
+
+  // Clear any armed rack selection when the turn/game state moves on.
+  useEffect(() => {
+    setSelectedTileId(null);
+  }, [state.game.currentPlayerIndex, state.game.moveHistory.length, state.game.phase]);
+
   const handleShuffle = useCallback(() => {
     dispatch({ type: 'SHUFFLE_RACK' });
   }, [dispatch]);
@@ -97,7 +106,13 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showExchange || showTileBag) return;
+      if (showExchange || showTileBag || showSettings) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      // Keep keyboard activation of move-log word definitions and modal
+      // controls from triggering board shortcuts (Play / Recall).
+      if (target?.closest?.('button, a, [role="dialog"], [data-definition-popover]')) return;
+      if (document.querySelector('[data-definition-popover]')) return;
 
       if (e.key === 'Enter' || e.key === 'Return') {
         e.preventDefault();
@@ -122,10 +137,9 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showExchange, showTileBag, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
+  }, [showExchange, showTileBag, showSettings, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
 
   if (state.game.phase !== 'playing') {
-    debugLogger.log(state.game.turnNumber, 'SYSTEM', 'STATE', `GameBoard returning null — phase is '${state.game.phase}'`);
     return null;
   }
 
@@ -158,6 +172,9 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             aiStaggerMap={aiStaggerMap}
             sidebarWidth={0}
             padding={boardPadding}
+            touchMode={isTouchDevice || isMobile}
+            selectedTileId={selectedTileId}
+            onSelectRackTile={handleSelectRackTile}
           />
         </div>
 
@@ -178,6 +195,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
                 selectedTileId={selectedTileId}
                 onTileClick={handleRackTileClick}
                 onTilePointerDown={handleRackTilePointerDown}
+                tapToPlace={isTouchDevice || isMobile}
               />
             )}
 
@@ -267,6 +285,9 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
               aiStaggerMap={aiStaggerMap}
               sidebarWidth={sidebarWidth}
               padding={boardPadding}
+              touchMode={isTouchDevice}
+              selectedTileId={selectedTileId}
+              onSelectRackTile={handleSelectRackTile}
             />
           </div>
 
@@ -287,6 +308,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
                   selectedTileId={selectedTileId}
                   onTileClick={handleRackTileClick}
                   onTilePointerDown={handleRackTilePointerDown}
+                  tapToPlace={isTouchDevice}
                 />
               )}
 

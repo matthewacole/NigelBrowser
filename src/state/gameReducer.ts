@@ -1,20 +1,34 @@
-import type { GameState, RecordedMove, AnalyzedMove } from '../types/GameState';
-import type { Player, Difficulty } from '../types/Player';
+import type { GameState, AnalyzedMove } from '../types/GameState';
+import type { Player } from '../types/Player';
 import type { Move } from '../types/Move';
 import { TileBag } from '../engine/TileBag';
-import { createInitialGameState, getCurrentPlayer } from '../types/GameState';
-import { RACK_SIZE } from '../types/Constants';
+import { createInitialGameState } from '../types/GameState';
+import { RACK_SIZE, SCORELESS_TURNS_PER_PLAYER } from '../types/Constants';
 import { createStandardBoard } from '../types/BoardSquare';
-import { debugLogger } from '../utils/DebugLogger';
+import { debugLogger, type DebugCategory } from '../utils/DebugLogger';
+import { createRng, randomSeed } from '../utils/random';
 
+function cloneBoardRows(board: GameState['board']): GameState['board'] {
+  return board.map(row => row.slice());
+}
+
+/**
+ * Clone only the mutable parts of the game. Board squares are treated as
+ * immutable values (a changed square is replaced, not mutated) so we avoid
+ * deep-cloning all 225 squares, tile objects, and move history on every turn.
+ */
 function cloneGameState(state: GameState): GameState {
-  const clone = structuredClone(state);
-  clone.bag = TileBag.fromJSON((clone.bag as any)._tiles || []);
-  return clone;
+  return {
+    ...state,
+    board: cloneBoardRows(state.board),
+    players: state.players.map(player => ({ ...player, rack: player.rack.slice() })),
+    bag: state.bag.clone(),
+    moveHistory: state.moveHistory.slice(),
+  };
 }
 
 export type GameAction =
-  | { type: 'NEW_GAME'; players: Player[] }
+  | { type: 'NEW_GAME'; players: Player[]; seed?: number; quiet?: boolean }
   | { type: 'LOAD_GAME'; state: GameState }
   | { type: 'COMMIT_MOVE'; move: Move }
   | { type: 'EXCHANGE_TILES'; tileIds: string[] }
@@ -24,7 +38,7 @@ export type GameAction =
   | { type: 'FINISH_GAME' }
   | { type: 'CHECK_GAME_OVER' }
   | { type: 'SET_ERROR'; message: string }
-  | { type: 'SET_ANALYSIS'; turn: number; moves: AnalyzedMove[] }
+  | { type: 'SET_ANALYSIS'; moveIndex: number; moves: AnalyzedMove[] }
   | { type: 'CLEAR_GAME' };
 
 export interface UIState {
@@ -36,6 +50,7 @@ export interface UIState {
   bingoScore: number;
   showGameOver: boolean;
   winners: { player: Player; finalScore: number }[];
+  /** Keyed by zero-based index in game.moveHistory. */
   turnAnalyses: Record<number, AnalyzedMove[]>;
   savedReportURL: string | null;
   showGameLogPrompt: boolean;
@@ -60,30 +75,31 @@ export const initialUIState: UIState = {
 export type AppState = {
   game: GameState;
   ui: UIState;
+  /** Simulation/batch states skip expensive debug logging and localStorage writes. */
+  quiet: boolean;
 };
 
 export const initialAppState: AppState = {
   game: createInitialGameState(),
   ui: initialUIState,
+  quiet: false,
 };
 
-function advanceTurn(state: GameState): GameState {
-  const newState = cloneGameState(state);
-  newState.currentPlayerIndex = (newState.currentPlayerIndex + 1) % newState.players.length;
-  if (newState.currentPlayerIndex === 0) {
-    newState.turnNumber += 1;
+function advanceTurnInPlace(game: GameState): void {
+  game.currentPlayerIndex = (game.currentPlayerIndex + 1) % game.players.length;
+  if (game.currentPlayerIndex === 0) {
+    game.turnNumber += 1;
   }
-  return newState;
 }
 
-function checkGameOver(state: GameState): boolean {
-  for (const player of state.players) {
-    if (player.rack.length === 0 && state.bag.isEmpty) return true;
-  }
-  return state.players.every(p => p.consecutivePasses >= 1);
+export function checkGameOver(state: GameState): boolean {
+  if (state.players.length === 0) return false;
+  if (state.players.some(player => player.rack.length === 0 && state.bag.isEmpty)) return true;
+  if (state.players.every(p => p.consecutivePasses >= 1)) return true;
+  return state.scorelessTurns >= SCORELESS_TURNS_PER_PLAYER * state.players.length;
 }
 
-function calculateFinalScores(state: GameState): { player: Player; finalScore: number; adjustment: number }[] {
+export function calculateFinalScores(state: GameState): { player: Player; finalScore: number; adjustment: number }[] {
   const results: { player: Player; finalScore: number; adjustment: number }[] = [];
   const finisher = state.players.find(p => p.rack.length === 0);
   for (const player of state.players) {
@@ -105,11 +121,37 @@ function calculateFinalScores(state: GameState): { player: Player; finalScore: n
   return results;
 }
 
+function sortedWinners(state: GameState): { player: Player; finalScore: number }[] {
+  return calculateFinalScores(state)
+    .map(r => ({ player: r.player, finalScore: r.finalScore }))
+    .sort((a, b) => b.finalScore - a.finalScore);
+}
+
+function normalizeLoadedGame(loaded: GameState): GameState {
+  const rawBag = loaded.bag as unknown as { _tiles?: GameState['bag']['tiles']; tiles?: GameState['bag']['tiles'] } | undefined;
+  const tiles = rawBag?._tiles ?? rawBag?.tiles ?? [];
+  const normalized: GameState = {
+    ...loaded,
+    players: (loaded.players ?? []).map(p => ({ ...p, rack: p.rack ?? [], consecutivePasses: p.consecutivePasses ?? 0 })),
+    bag: TileBag.fromJSON([...tiles]),
+    moveHistory: loaded.moveHistory ?? [],
+    gameId: loaded.gameId ?? crypto.randomUUID(),
+    scorelessTurns: loaded.scorelessTurns ?? 0,
+  };
+  delete (normalized as unknown as Record<string, unknown>).boardSnapshots;
+  return normalized;
+}
+
 export function gameReducer(state: AppState, action: GameAction): AppState {
+  const log = (turnNum: number, playerName: string, category: DebugCategory, message: string, data?: Record<string, unknown>) => {
+    if (!state.quiet) debugLogger.log(turnNum, playerName, category, message, data);
+  };
+
   switch (action.type) {
     case 'NEW_GAME': {
-      const bag = new TileBag();
-      const players = action.players.map((p, i) => {
+      const rng = createRng(action.seed ?? randomSeed());
+      const bag = new TileBag(undefined, rng);
+      const players = action.players.map(p => {
         const rack = bag.draw(RACK_SIZE);
         return { ...p, rack, score: 0, consecutivePasses: 0 };
       });
@@ -120,18 +162,18 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
           currentPlayerIndex: 0,
           bag,
           moveHistory: [],
-          boardSnapshots: [],
           phase: 'playing',
           turnNumber: 1,
+          gameId: crypto.randomUUID(),
+          scorelessTurns: 0,
         },
         ui: { ...initialUIState },
+        quiet: action.quiet ?? false,
       };
     }
 
     case 'LOAD_GAME': {
-      const loaded = action.state;
-      loaded.bag = TileBag.fromJSON((loaded.bag as any)._tiles || (loaded.bag as any).tiles || []);
-      return { game: loaded, ui: { ...initialUIState } };
+      return { game: normalizeLoadedGame(action.state), ui: { ...initialUIState }, quiet: false };
     }
 
     case 'COMMIT_MOVE': {
@@ -142,10 +184,11 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
 
       player.score += move.score;
       player.consecutivePasses = 0;
+      newGame.scorelessTurns = 0;
 
       for (const pt of move.tiles) {
         if (newGame.board[pt.row][pt.col].tile === null) {
-          newGame.board[pt.row][pt.col].tile = pt.tile;
+          newGame.board[pt.row][pt.col] = { ...newGame.board[pt.row][pt.col], tile: pt.tile };
         }
         const rackIdx = player.rack.findIndex(t => t.id === pt.tile.id);
         if (rackIdx >= 0) player.rack.splice(rackIdx, 1);
@@ -158,16 +201,17 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
 
       if (player.rack.length > RACK_SIZE) {
         const excess = player.rack.length - RACK_SIZE;
-        debugLogger.log(newGame.turnNumber, player.name, 'ERROR', `Rack exceeded ${RACK_SIZE} tiles — ${excess} excess returned to bag`);
+        log(newGame.turnNumber, player.name, 'ERROR', `Rack exceeded ${RACK_SIZE} tiles — ${excess} excess returned to bag`);
         const removed = player.rack.splice(RACK_SIZE);
         newGame.bag.returnTiles(removed);
       }
 
       if (drawn.length > 0) {
-        debugLogger.log(newGame.turnNumber, player.name, 'DRAW', `Drew ${drawn.length} tiles from bag`, { drawn: drawn.map(t => t.letter).join(''), bag_remaining: newGame.bag.count });
+        log(newGame.turnNumber, player.name, 'DRAW', `Drew ${drawn.length} tiles from bag`, {
+          drawn: drawn.map(t => t.letter).join(''),
+          bag_remaining: newGame.bag.count,
+        });
       }
-
-      newGame.boardSnapshots.push(structuredClone(newGame.board));
 
       newGame.moveHistory.push({
         playerIndex,
@@ -182,37 +226,43 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
         ? `${player.name} played a BINGO! ${move.wordsFormed.join(', ')} for ${move.score} points (+50 bonus)`
         : `${player.name} played ${move.wordsFormed.join(', ')} for ${move.score} points`;
 
-      debugLogger.log(newGame.turnNumber, player.name, 'COMMIT', `${player.name} committed ${move.wordsFormed.join(', ')} for ${move.score} pts`, { words: move.wordsFormed.join(', '), score: move.score, tiles_used: tilesUsed, tiles_drawn: drawn.length, player_score: player.score, bag_remaining: newGame.bag.count });
+      log(newGame.turnNumber, player.name, 'COMMIT', `${player.name} committed ${move.wordsFormed.join(', ')} for ${move.score} pts`, {
+        words: move.wordsFormed.join(', '),
+        score: move.score,
+        tiles_used: tilesUsed,
+        tiles_drawn: drawn.length,
+        player_score: player.score,
+        bag_remaining: newGame.bag.count,
+      });
 
       for (const pt of move.tiles) {
         const bonus = newGame.board[pt.row][pt.col].bonus;
-        debugLogger.log(newGame.turnNumber, player.name, 'PLACE',
+        log(newGame.turnNumber, player.name, 'PLACE',
           `Placed ${pt.tile.letter} at (${pt.row},${pt.col}) [base: ${pt.tile.score}, bonus: ${bonus}]`,
           { letter: pt.tile.letter, row: pt.row, col: pt.col, tile_score: pt.tile.score, bonus_square: bonus }
         );
       }
 
       if (isBingo) {
-        debugLogger.log(newGame.turnNumber, player.name, 'BINGO', `${player.name} scored a BINGO! +${move.score} pts`);
+        log(newGame.turnNumber, player.name, 'BINGO', `${player.name} scored a BINGO! +${move.score} pts`);
       }
 
       const gameOver = checkGameOver(newGame);
-      const nextGame = gameOver ? newGame : advanceTurn(newGame);
+      if (!gameOver) advanceTurnInPlace(newGame);
       const tilePositions = move.tiles.map(t => ({ row: t.row, col: t.col }));
 
       if (gameOver) {
-        nextGame.phase = 'gameOver';
-        const results = calculateFinalScores(nextGame);
-        const winners = results.map(r => ({ player: r.player, finalScore: r.finalScore })).sort((a, b) => b.finalScore - a.finalScore);
+        newGame.phase = 'gameOver';
         return {
-          game: nextGame,
+          ...state,
+          game: newGame,
           ui: {
             ...state.ui,
             showBingoConfetti: isBingo,
             bingoScore,
             lastMoveDescription: desc,
             showGameOver: true,
-            winners,
+            winners: sortedWinners(newGame),
             errorMessage: null,
             lastPlacedTilePositions: tilePositions,
           },
@@ -220,7 +270,8 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
       }
 
       return {
-        game: nextGame,
+        ...state,
+        game: newGame,
         ui: {
           ...state.ui,
           showBingoConfetti: isBingo,
@@ -233,25 +284,31 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
     }
 
     case 'EXCHANGE_TILES': {
-      let newGame = cloneGameState(state.game);
+      const newGame = cloneGameState(state.game);
       const playerIndex = newGame.currentPlayerIndex;
       const player = newGame.players[playerIndex];
 
       const tiles = player.rack.filter(t => action.tileIds.includes(t.id));
+      if (tiles.length === 0 || newGame.bag.isEmpty) return state;
+
       for (const t of tiles) {
         const idx = player.rack.findIndex(rt => rt.id === t.id);
         if (idx >= 0) player.rack.splice(idx, 1);
       }
 
-      debugLogger.log(newGame.turnNumber, player.name, 'EXCHANGE', `Exchanging ${tiles.length} tiles: ${tiles.map(t => t.letter).join('')}`);
+      log(newGame.turnNumber, player.name, 'EXCHANGE', `Exchanging ${tiles.length} tiles: ${tiles.map(t => t.letter).join('')}`);
 
       const drawn = newGame.bag.draw(tiles.length);
       player.rack.push(...drawn);
       newGame.bag.returnTiles(tiles);
       player.consecutivePasses = 0;
+      newGame.scorelessTurns += 1;
 
       if (drawn.length > 0) {
-        debugLogger.log(newGame.turnNumber, player.name, 'DRAW', `Drew ${drawn.length} tiles from bag`, { drawn: drawn.map(t => t.letter).join(''), bag_remaining: newGame.bag.count });
+        log(newGame.turnNumber, player.name, 'DRAW', `Drew ${drawn.length} tiles from bag`, {
+          drawn: drawn.map(t => t.letter).join(''),
+          bag_remaining: newGame.bag.count,
+        });
       }
 
       newGame.moveHistory.push({
@@ -262,20 +319,39 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
       });
 
       const desc = `${player.name} exchanged ${tiles.length} tile(s)`;
-      const nextGame = advanceTurn(newGame);
+      const gameOver = checkGameOver(newGame);
+      if (!gameOver) advanceTurnInPlace(newGame);
+
+      if (gameOver) {
+        newGame.phase = 'gameOver';
+        return {
+          ...state,
+          game: newGame,
+          ui: {
+            ...state.ui,
+            lastMoveDescription: desc,
+            errorMessage: null,
+            showGameOver: true,
+            winners: sortedWinners(newGame),
+          },
+        };
+      }
 
       return {
-        game: nextGame,
+        ...state,
+        game: newGame,
         ui: { ...state.ui, lastMoveDescription: desc, errorMessage: null },
       };
     }
 
     case 'PASS': {
-      let newGame = cloneGameState(state.game);
+      const newGame = cloneGameState(state.game);
       const playerIndex = newGame.currentPlayerIndex;
-      newGame.players[playerIndex].consecutivePasses += 1;
+      const player = newGame.players[playerIndex];
+      player.consecutivePasses += 1;
+      newGame.scorelessTurns += 1;
 
-      debugLogger.log(newGame.turnNumber, newGame.players[playerIndex].name, 'PASS', `${newGame.players[playerIndex].name} passed (consecutive: ${newGame.players[playerIndex].consecutivePasses})`);
+      log(newGame.turnNumber, player.name, 'PASS', `${player.name} passed (consecutive: ${player.consecutivePasses})`);
 
       newGame.moveHistory.push({
         playerIndex,
@@ -284,41 +360,41 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
         turnNumber: newGame.turnNumber,
       });
 
-      const desc = `${newGame.players[playerIndex].name} passed`;
+      const desc = `${player.name} passed`;
       const gameOver = checkGameOver(newGame);
-      const nextGame = gameOver ? newGame : advanceTurn(newGame);
+      if (!gameOver) advanceTurnInPlace(newGame);
 
       if (gameOver) {
-        nextGame.phase = 'gameOver';
-        const results = calculateFinalScores(nextGame);
-        const winners = results.map(r => ({ player: r.player, finalScore: r.finalScore })).sort((a, b) => b.finalScore - a.finalScore);
+        newGame.phase = 'gameOver';
         return {
-          game: nextGame,
-          ui: { ...state.ui, lastMoveDescription: desc, showGameOver: true, winners, errorMessage: null },
+          ...state,
+          game: newGame,
+          ui: { ...state.ui, lastMoveDescription: desc, showGameOver: true, winners: sortedWinners(newGame), errorMessage: null },
         };
       }
 
       return {
-        game: nextGame,
+        ...state,
+        game: newGame,
         ui: { ...state.ui, lastMoveDescription: desc, errorMessage: null },
       };
     }
 
     case 'FORFEIT': {
       const newGame = cloneGameState(state.game);
-      debugLogger.log(newGame.turnNumber, newGame.players[newGame.currentPlayerIndex]?.name ?? '?', 'FORFEIT', `${newGame.players[newGame.currentPlayerIndex]?.name ?? 'Player'} forfeited the game`);
+      log(newGame.turnNumber, newGame.players[newGame.currentPlayerIndex]?.name ?? '?', 'FORFEIT', `${newGame.players[newGame.currentPlayerIndex]?.name ?? 'Player'} forfeited the game`);
       newGame.phase = 'gameOver';
-      const results = calculateFinalScores(newGame);
-      const winners = results.map(r => ({ player: r.player, finalScore: r.finalScore })).sort((a, b) => b.finalScore - a.finalScore);
       return {
+        ...state,
         game: newGame,
-        ui: { ...state.ui, showGameOver: true, winners, errorMessage: null },
+        ui: { ...state.ui, showGameOver: true, winners: sortedWinners(newGame), errorMessage: null },
       };
     }
 
     case 'SHUFFLE_RACK': {
       const newGame = cloneGameState(state.game);
       const player = newGame.players[newGame.currentPlayerIndex];
+      if (!player) return state;
       for (let i = player.rack.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [player.rack[i], player.rack[j]] = [player.rack[j], player.rack[i]];
@@ -329,11 +405,10 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
     case 'FINISH_GAME': {
       const newGame = cloneGameState(state.game);
       newGame.phase = 'gameOver';
-      const results = calculateFinalScores(newGame);
-      const winners = results.map(r => ({ player: r.player, finalScore: r.finalScore })).sort((a, b) => b.finalScore - a.finalScore);
       return {
+        ...state,
         game: newGame,
-        ui: { ...state.ui, showGameOver: true, winners },
+        ui: { ...state.ui, showGameOver: true, winners: sortedWinners(newGame) },
       };
     }
 
@@ -349,7 +424,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
         ...state,
         ui: {
           ...state.ui,
-          turnAnalyses: { ...state.ui.turnAnalyses, [action.turn]: action.moves },
+          turnAnalyses: { ...state.ui.turnAnalyses, [action.moveIndex]: action.moves },
         },
       };
     }

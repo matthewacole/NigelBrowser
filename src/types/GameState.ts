@@ -29,9 +29,12 @@ export interface GameState {
   currentPlayerIndex: number;
   bag: TileBag;
   moveHistory: RecordedMove[];
-  boardSnapshots: BoardSquare[][][];
   phase: GamePhase;
   turnNumber: number;
+  /** Distinguishes games so async worker results from an old game can be ignored. */
+  gameId: string;
+  /** Passes and exchanges since the last scoring play. */
+  scorelessTurns: number;
 }
 
 export function createInitialGameState(): GameState {
@@ -41,9 +44,10 @@ export function createInitialGameState(): GameState {
     currentPlayerIndex: 0,
     bag: new TileBag(),
     moveHistory: [],
-    boardSnapshots: [],
     phase: 'setup',
     turnNumber: 0,
+    gameId: crypto.randomUUID(),
+    scorelessTurns: 0,
   };
 }
 

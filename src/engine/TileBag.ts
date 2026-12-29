@@ -1,11 +1,14 @@
 import type { Tile } from '../types/Tile';
 import { createTile } from '../types/Tile';
 import { TILE_DISTRIBUTION } from '../types/Constants';
+import type { RNG } from '../utils/random';
 
 export class TileBag {
   private _tiles: Tile[];
+  private readonly rng: RNG;
 
-  constructor(tiles?: Tile[]) {
+  constructor(tiles?: Tile[], rng: RNG = Math.random) {
+    this.rng = rng;
     if (tiles) {
       this._tiles = tiles;
     } else {
@@ -15,7 +18,7 @@ export class TileBag {
           all.push(createTile(letter));
         }
       }
-      this._tiles = shuffleArray(all);
+      this._tiles = shuffleArray(all, rng);
     }
   }
 
@@ -40,22 +43,27 @@ export class TileBag {
 
   returnTiles(tiles: Tile[]): void {
     this._tiles.push(...tiles);
-    this._tiles = shuffleArray(this._tiles);
+    this._tiles = shuffleArray(this._tiles, this.rng);
   }
 
   toJSON(): Tile[] {
     return this._tiles;
   }
 
-  static fromJSON(tiles: Tile[]): TileBag {
-    return new TileBag(tiles);
+  /** Clone the bag while keeping its RNG stream (used for cheap reducer clones). */
+  clone(): TileBag {
+    return new TileBag([...this._tiles], this.rng);
+  }
+
+  static fromJSON(tiles: Tile[], rng: RNG = Math.random): TileBag {
+    return new TileBag(tiles, rng);
   }
 }
 
-function shuffleArray<T>(arr: T[]): T[] {
+function shuffleArray<T>(arr: T[], rng: RNG): T[] {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;

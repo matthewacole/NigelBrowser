@@ -1,6 +1,6 @@
 const DEFAULT_PADDING = 32;
 const MOBILE_PADDING = 4;
-const MIN_CELL_SIZE = 22;
+const MIN_CELL_SIZE = 20;
 const MAX_CELL_SIZE = 44;
 const BOARD_SIZE = 15;
 const SIDEBAR_DESKTOP = 280;

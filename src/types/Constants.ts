@@ -3,6 +3,8 @@ export const RACK_SIZE = 7;
 export const TOTAL_TILES = 98;
 export const BINGO_BONUS = 50;
 export const MAX_PLAYERS = 4;
+/** Consecutive scoreless turns per player before the game is drawn to a close. */
+export const SCORELESS_TURNS_PER_PLAYER = 3;
 
 export const STARTING_SQUARE = { row: 7, col: 7 };
 

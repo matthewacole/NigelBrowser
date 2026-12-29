@@ -8,6 +8,7 @@ import { GameOver } from './components/GameOver/GameOver';
 import { GameSimulator } from './components/GameSimulator/GameSimulator';
 import { solverManager } from './solver/SolverManager';
 import { wordValidator } from './engine/WordValidator';
+import { fetchWordListText, parseWordListUpper } from './solver/wordList';
 import './styles/theme.css';
 import './styles/board.css';
 import './styles/tiles.css';
@@ -22,13 +23,10 @@ function AppContent() {
   useEffect(() => {
     async function init() {
       try {
-        const [wordsResp] = await Promise.all([
-          fetch(`${import.meta.env.BASE_URL}twl06.txt`),
-          solverManager.load(),
-        ]);
-        const text = await wordsResp.text();
-        const words = text.split(/\r?\n/).map(w => w.trim().toUpperCase()).filter(w => w.length > 0);
-        wordValidator.loadWords(words);
+        // Fetch the word list once and share it with the validator and solver worker.
+        const text = await fetchWordListText(`${import.meta.env.BASE_URL}twl06.txt`);
+        wordValidator.loadWords(parseWordListUpper(text));
+        await solverManager.load(text);
         setLoading(false);
       } catch (e) {
         setLoadError(String(e));

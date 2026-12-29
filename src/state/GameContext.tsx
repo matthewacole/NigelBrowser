@@ -1,16 +1,16 @@
 import React, { createContext, useContext, useReducer, useEffect, useCallback, useRef, type ReactNode } from 'react';
-import { gameReducer, initialAppState, type AppState, type GameAction, type UIState } from './gameReducer';
-import type { GameState, AnalyzedMove } from '../types/GameState';
+import { gameReducer, initialAppState, type AppState, type GameAction } from './gameReducer';
 import type { Player } from '../types/Player';
 import type { Move } from '../types/Move';
 import { solverManager } from '../solver/SolverManager';
 import { saveGame, loadGame, hasSavedGame, deleteSavedGame } from '../utils/persistence';
 import { generateReport, downloadReport } from '../utils/reportGenerator';
 import { debugLogger } from '../utils/DebugLogger';
-import { validatePlacement } from '../engine/GameEngine';
-import { wordValidator } from '../engine/WordValidator';
 import { soundManager } from '../audio/SoundManager';
 import { useSettings } from './SettingsContext';
+import { decideAITurn } from '../ai/AITurn';
+import { boardToRows } from '../utils/boardRows';
+import { createRng, hashString } from '../utils/random';
 
 interface GameContextValue {
   state: AppState;
@@ -30,35 +30,74 @@ interface GameContextValue {
 
 const GameContext = createContext<GameContextValue | null>(null);
 
+/** Short pacing delay so the computer's turn is visible without the old 6s wait. */
+const AI_TURN_DELAY_MS = 300;
+const PERSIST_DEBOUNCE_MS = 500;
+
+interface AnalysisSnapshot {
+  /** Zero-based index in moveHistory that this pre-move position belongs to. */
+  moveIndex: number;
+  rows: string[];
+  rackLetters: string[];
+}
+
 export function GameProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(gameReducer, initialAppState);
   const { settings } = useSettings();
-  const aiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isAIThinkingRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const pendingAnalysisRef = useRef<AnalysisSnapshot | null>(null);
 
   const getSavedGameExists = useCallback(() => hasSavedGame(), []);
 
   const saveCurrentGame = useCallback(() => {
-    if (state.game.phase === 'playing') saveGame(state.game);
+    const current = stateRef.current.game;
+    if (current.phase === 'playing') saveGame(current);
     else deleteSavedGame();
-  }, [state.game]);
+  }, []);
 
+  // Persist with a short debounce instead of writing on every dispatch.
   useEffect(() => {
-    if (state.game.phase === 'playing') saveGame(state.game);
-  }, [state.game]);
+    if (state.quiet) return;
+    if (state.game.phase !== 'playing') {
+      deleteSavedGame();
+      return;
+    }
+    const timer = setTimeout(() => saveGame(state.game), PERSIST_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [state.game, state.quiet]);
+
+  // Flush a pending save when the tab is hidden or closed.
+  useEffect(() => {
+    const flush = () => {
+      const current = stateRef.current;
+      if (!current.quiet && current.game.phase === 'playing') saveGame(current.game);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const startNewGame = useCallback((players: Player[]) => {
     debugLogger.clear();
+    solverManager.cancelAll();
+    pendingAnalysisRef.current = null;
     dispatch({ type: 'NEW_GAME', players });
   }, []);
 
   const loadSavedGameAction = useCallback((): boolean => {
     const saved = loadGame();
     if (saved) {
+      solverManager.cancelAll();
+      pendingAnalysisRef.current = null;
       dispatch({ type: 'LOAD_GAME', state: saved });
       return true;
     }
@@ -66,6 +105,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const attemptPlay = useCallback((move: Move) => {
+    const current = stateRef.current;
+    const player = current.game.players[current.game.currentPlayerIndex];
+    if (player) {
+      pendingAnalysisRef.current = {
+        moveIndex: current.game.moveHistory.length,
+        rows: boardToRows(current.game.board),
+        rackLetters: player.rack.map(t => t.letter),
+      };
+    }
     dispatch({ type: 'COMMIT_MOVE', move });
     if (settingsRef.current.soundEnabled && move.isBingo) {
       soundManager.playApplause();
@@ -96,183 +144,138 @@ export function GameProvider({ children }: { children: ReactNode }) {
     downloadReport(html);
   }, [state.game, state.ui.winners, state.ui.turnAnalyses]);
 
-  const lastMoveRef = useRef<{ board: import('../types/BoardSquare').BoardSquare[][]; rack: import('../types/Tile').Tile[]; playerIndex: number; turnNumber: number } | null>(null);
+  const gameId = state.game.gameId;
+  const gamePhase = state.game.phase;
+  const currentPlayerIndex = state.game.currentPlayerIndex;
+  const moveHistoryLength = state.game.moveHistory.length;
+  const turnNumber = state.game.turnNumber;
 
-  const handleAIMove = useCallback(async () => {
-    if (isAIThinkingRef.current) return;
-    isAIThinkingRef.current = true;
+  // AI turn scheduling: cancellable and stale-safe. Any change of position or
+  // game cancels the pending timer/search and ignores its result.
+  useEffect(() => {
+    if (gamePhase !== 'playing') return;
+    const snapshot = stateRef.current;
+    const player = snapshot.game.players[snapshot.game.currentPlayerIndex];
+    if (!player || player.type !== 'computer' || !player.difficulty) return;
 
-    try {
-      const s = stateRef.current;
-      const currentPlayer = s.game.players[s.game.currentPlayerIndex];
-      if (currentPlayer.type !== 'computer') return;
+    const expectedGameId = gameId;
+    const expectedPlayerIndex = currentPlayerIndex;
+    const expectedMoveIndex = moveHistoryLength;
+    const requestId = `ai:${gameId}:${expectedMoveIndex}`;
+    let cancelled = false;
 
-      const difficulty = currentPlayer.difficulty;
-      if (!difficulty) return;
+    const timer = setTimeout(async () => {
+      try {
+        const rows = boardToRows(snapshot.game.board);
+        const rackLetters = player.rack.map(t => t.letter);
+        const rng = createRng(hashString(`${gameId}:${turnNumber}:${expectedPlayerIndex}`));
 
-      const isEndgame = s.game.bag.count <= 6 || currentPlayer.rack.length <= 3;
-      let effectiveDifficulty = difficulty;
-      if (isEndgame && difficulty !== 'beginner') {
-        effectiveDifficulty = difficulty === 'expert' ? 'intermediate' : 'beginner';
-        debugLogger.log(s.game.turnNumber, currentPlayer.name, 'AI', `Endgame detected — reducing difficulty from ${difficulty} to ${effectiveDifficulty}`);
-      }
+        debugLogger.log(turnNumber, player.name, 'AI', `Requesting AI move for ${player.name} (${player.difficulty})`);
 
-      debugLogger.log(s.game.turnNumber, currentPlayer.name, 'AI', `Requesting AI move for ${currentPlayer.name} (${effectiveDifficulty})${isEndgame ? ' [ENDGAME]' : ''}`);
+        const result = await decideAITurn({
+          board: snapshot.game.board,
+          rack: player.rack,
+          difficulty: player.difficulty!,
+          bagCount: snapshot.game.bag.count,
+          rng,
+          solve: () => solverManager.solveRows(rows, rackLetters, { requestId }),
+        });
 
-      const result = await solverManager.getAIMove(
-        s.game.board,
-        currentPlayer.rack,
-        effectiveDifficulty
-      );
+        if (cancelled) return;
 
-      if (!result.found || !result.word || result.score === undefined) {
-        const bagCount = s.game.bag.count;
-        const rackSize = currentPlayer.rack.length;
-        if (bagCount > 0 && rackSize > 0) {
-          const exchangeCount = Math.min(rackSize, bagCount, 7);
-          const shuffled = [...currentPlayer.rack].sort(() => Math.random() - 0.5);
-          const tileIds = shuffled.slice(0, exchangeCount).map(t => t.id);
-          debugLogger.log(s.game.turnNumber, currentPlayer.name, 'AI', `AI found no moves — exchanging ${tileIds.length} tiles`);
-          dispatch({ type: 'EXCHANGE_TILES', tileIds });
-        } else {
-          debugLogger.log(s.game.turnNumber, currentPlayer.name, 'AI', `AI found no valid moves at ${effectiveDifficulty} difficulty — passing`);
-          dispatch({ type: 'PASS' });
-        }
-        return;
-      }
-
-      debugLogger.log(s.game.turnNumber, currentPlayer.name, 'AI', `AI chose: ${result.word} at (${result.row},${result.col}) ${result.horizontal ? 'H' : 'V'} score=${result.score}`);
-
-      const placements: { tile: import('../types/Tile').Tile; row: number; col: number }[] = [];
-      const chars = result.word.split('');
-      const rackCopy = [...s.game.players[s.game.currentPlayerIndex].rack];
-      for (let i = 0; i < chars.length; i++) {
-        const r = result.horizontal ? result.row! : result.row! + i;
-        const c = result.horizontal ? result.col! + i : result.col!;
-        if (s.game.board[r][c].tile !== null) continue;
-        const tileIdx = rackCopy.findIndex(t => t.letter === chars[i]);
-        if (tileIdx === -1) {
-          debugLogger.log(s.game.turnNumber, currentPlayer.name, 'ERROR', `AI rack missing letter '${chars[i]}' for word '${result.word}'`);
-          dispatch({ type: 'PASS' });
+        const latest = stateRef.current.game;
+        if (
+          latest.gameId !== expectedGameId ||
+          latest.phase !== 'playing' ||
+          latest.currentPlayerIndex !== expectedPlayerIndex ||
+          latest.moveHistory.length !== expectedMoveIndex
+        ) {
           return;
         }
-        placements.push({ tile: rackCopy[tileIdx], row: r, col: c });
-        rackCopy.splice(tileIdx, 1);
-      }
 
-      if (placements.length === 0) {
-        dispatch({ type: 'PASS' });
-        return;
-      }
-
-      const validation = validatePlacement(
-        placements.map(p => ({ tile: p.tile, row: p.row, col: p.col })),
-        s.game.board
-      );
-
-      if (!validation.valid) {
-        debugLogger.log(s.game.turnNumber, currentPlayer.name, 'ERROR',
-          `AI move '${result.word}' failed placement validation: ${validation.error}`);
-        dispatch({ type: 'PASS' });
-        return;
-      }
-
-      const wordStrings = validation.words!.map(w =>
-        w.positions.map(p => {
-          const placed = placements.find(t => t.row === p.row && t.col === p.col);
-          return placed ? placed.tile.letter : (s.game.board[p.row][p.col].tile?.letter ?? '');
-        }).join('')
-      );
-
-      const { valid: allWordsValid, invalidWords } = wordValidator.validateWords(wordStrings);
-      if (!allWordsValid) {
-        debugLogger.log(s.game.turnNumber, currentPlayer.name, 'ERROR',
-          `AI move '${result.word}' creates invalid word(s): ${invalidWords.join(', ')}`);
-        dispatch({ type: 'PASS' });
-        return;
-      }
-
-      const isBingo = placements.length === 7;
-      const move: Move = {
-        tiles: placements.map(p => ({ tile: p.tile, row: p.row, col: p.col })),
-        direction: result.horizontal ? 'horizontal' : 'vertical',
-        score: result.score,
-        wordsFormed: wordStrings,
-        isBingo,
-        startRow: Math.min(...placements.map(p => p.row)),
-        startCol: Math.min(...placements.map(p => p.col)),
-        tileCount: placements.length,
-      };
-
-      lastMoveRef.current = {
-        board: s.game.board.map(row => row.map(sq => ({ ...sq, tile: sq.tile ? { ...sq.tile } : null }))),
-        rack: [...s.game.players[s.game.currentPlayerIndex].rack],
-        playerIndex: s.game.currentPlayerIndex,
-        turnNumber: s.game.turnNumber,
-      };
-
-      dispatch({ type: 'COMMIT_MOVE', move });
-      if (settingsRef.current.soundEnabled) {
-        if (move.isBingo) {
-          soundManager.playApplause();
-        } else {
-          soundManager.playBeep();
+        if (result.errors.length > 0) {
+          for (const error of result.errors) {
+            debugLogger.log(turnNumber, player.name, 'ERROR', `AI candidate rejected: ${error}`);
+          }
         }
+
+        if (result.action === 'play') {
+          debugLogger.log(turnNumber, player.name, 'AI',
+            `AI chose: ${result.move.wordsFormed.join(', ')} for ${result.move.score} pts`);
+
+          pendingAnalysisRef.current = {
+            moveIndex: expectedMoveIndex,
+            rows,
+            rackLetters,
+          };
+          dispatch({ type: 'COMMIT_MOVE', move: result.move });
+
+          if (settingsRef.current.soundEnabled) {
+            if (result.move.isBingo) soundManager.playApplause();
+            else soundManager.playBeep();
+          }
+          return;
+        }
+
+        if (result.action === 'exchange') {
+          debugLogger.log(turnNumber, player.name, 'AI', `AI exchanging ${result.tileIds.length} tiles`);
+          dispatch({ type: 'EXCHANGE_TILES', tileIds: result.tileIds });
+          return;
+        }
+
+        debugLogger.log(turnNumber, player.name, 'AI',
+          `AI passing${result.errors.length > 0 ? ' after rejecting invalid candidates' : ' — no valid moves'}`);
+        dispatch({ type: 'PASS' });
+      } catch (error) {
+        if (cancelled) return;
+        const current = stateRef.current.game;
+        if (current.gameId !== expectedGameId) return;
+        const latestPlayer = current.players[current.currentPlayerIndex];
+        const msg = error instanceof Error ? error.message : String(error);
+        debugLogger.error(current.turnNumber, latestPlayer?.name ?? '?', `AI move error: ${msg}`);
+        dispatch({ type: 'SET_ERROR', message: `AI error: ${msg}` });
       }
-    } catch (e) {
-      const s = stateRef.current;
-      const currentPlayer = s.game.players[s.game.currentPlayerIndex];
-      const msg = e instanceof Error ? e.message : String(e);
-      debugLogger.error(s.game.turnNumber, currentPlayer?.name ?? '?', `AI move error: ${msg}`);
-      dispatch({ type: 'SET_ERROR', message: `AI error: ${msg}` });
-    } finally {
-      isAIThinkingRef.current = false;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (aiTimerRef.current) {
-      clearTimeout(aiTimerRef.current);
-      aiTimerRef.current = null;
-    }
-
-    if (state.game.phase !== 'playing') return;
-
-    const currentPlayer = state.game.players[state.game.currentPlayerIndex];
-    if (currentPlayer.type === 'computer' && !isAIThinkingRef.current) {
-      aiTimerRef.current = setTimeout(() => {
-        handleAIMove();
-      }, 6000);
-    }
+    }, AI_TURN_DELAY_MS);
 
     return () => {
-      if (aiTimerRef.current) clearTimeout(aiTimerRef.current);
+      cancelled = true;
+      clearTimeout(timer);
+      solverManager.cancel(requestId);
     };
-  }, [state.game.currentPlayerIndex, state.game.phase, state.game.players, handleAIMove]);
+  }, [gameId, gamePhase, currentPlayerIndex, moveHistoryLength, turnNumber]);
 
+  // Post-move analysis reuses the pre-move snapshot. For AI moves the solver
+  // cache returns the already-computed candidates without another search.
   useEffect(() => {
-    if (state.game.phase === 'playing') {
-      const lastMove = state.game.moveHistory[state.game.moveHistory.length - 1];
-      if (lastMove && lastMove.action.type === 'play') {
-        const turnNum = lastMove.turnNumber;
-        const player = state.game.players[lastMove.playerIndex];
+    if (moveHistoryLength === 0) return;
+    const history = stateRef.current.game.moveHistory;
+    const moveIndex = moveHistoryLength - 1;
+    const lastMove = history[moveIndex];
+    if (!lastMove || lastMove.action.type !== 'play') return;
 
-        const saved = lastMoveRef.current;
-        const boardForAnalysis = saved && saved.turnNumber === turnNum
-          ? saved.board
-          : state.game.board.map(row =>
-              row.map(sq => sq.tile ? { ...sq } : { ...sq, tile: null })
-            );
-        const rackForAnalysis = saved && saved.turnNumber === turnNum
-          ? saved.rack
-          : [...player.rack];
+    const snapshot = pendingAnalysisRef.current;
+    if (!snapshot || snapshot.moveIndex !== moveIndex) return;
+    pendingAnalysisRef.current = null;
 
-        solverManager.analyzeMoves(boardForAnalysis, rackForAnalysis).then(moves => {
-          dispatch({ type: 'SET_ANALYSIS', turn: turnNum, moves });
-        });
-      }
-    }
-  }, [state.game.moveHistory.length]);
+    const expectedGameId = stateRef.current.game.gameId;
+    let cancelled = false;
+    solverManager.solveRows(snapshot.rows, snapshot.rackLetters).then(candidates => {
+      if (cancelled || stateRef.current.game.gameId !== expectedGameId) return;
+      const moves = candidates
+        .map(candidate => ({ word: candidate.word, score: candidate.score }))
+        .sort((a, b) => a.score - b.score);
+      dispatch({ type: 'SET_ANALYSIS', moveIndex, moves });
+    }).catch(error => {
+      console.error('[Analysis] failed:', error);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [moveHistoryLength]);
+
+  const currentPlayer = state.game.players[state.game.currentPlayerIndex];
+  const isAIThinking = state.game.phase === 'playing' && currentPlayer?.type === 'computer';
 
   const value: GameContextValue = {
     state,
@@ -287,7 +290,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     getSavedGameExists,
     saveCurrentGame,
     saveReport,
-    isAIThinking: isAIThinkingRef.current,
+    isAIThinking,
   };
 
   return <GameContext.Provider value={value}>{children}</GameContext.Provider>;

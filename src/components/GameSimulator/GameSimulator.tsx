@@ -19,6 +19,8 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     { name: difficultyAiName('intermediate'), difficulty: 'intermediate' },
   ]);
   const [batchCount, setBatchCount] = useState(10);
+  const [seedInput, setSeedInput] = useState('');
+  const [lastSeed, setLastSeed] = useState<number | null>(null);
   const [report, setReport] = useState<GameReport | null>(null);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
   const [turnRecords, setTurnRecords] = useState<TurnRecord[]>([]);
@@ -27,6 +29,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
   const [batchProgress, setBatchProgress] = useState(0);
   const [showReport, setShowReport] = useState(false);
   const runnerRef = useRef<GameSimulationRunner | null>(null);
+  const runIdRef = useRef(0);
   const [, forceRender] = useState(0);
 
   useEffect(() => {
@@ -41,23 +44,41 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     );
   }, [playerConfigs]);
 
+  const parseSeed = useCallback((): number => {
+    const trimmed = seedInput.trim();
+    if (!trimmed) return Math.floor(Math.random() * 0xffffffff) >>> 0;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return Math.abs(Math.floor(parsed)) >>> 0;
+    // Allow arbitrary text seeds by hashing.
+    let hash = 2166136261;
+    for (let i = 0; i < trimmed.length; i++) {
+      hash ^= trimmed.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }, [seedInput]);
+
   const handleStart = useCallback(async () => {
+    const runId = ++runIdRef.current;
     const players = buildPlayers();
+    const seed = parseSeed();
+    setLastSeed(seed);
     const runner = new GameSimulationRunner({
       onStateChange: () => {
+        if (runIdRef.current !== runId) return;
         forceRender(n => n + 1);
-        if (runner.currentState.game.phase === 'playing') {
-          setTurnRecords([...runner.currentTurnRecords]);
-        }
       },
       onTurn: (turn) => {
+        if (runIdRef.current !== runId) return;
         setTurnRecords(prev => [...prev, turn]);
       },
       onError: (err) => {
+        if (runIdRef.current !== runId) return;
         setErrors(prev => [...prev, err]);
         console.error('[Sim] Error:', err);
       },
       onComplete: (r) => {
+        if (runIdRef.current !== runId) return;
         setReport(r);
         setShowReport(true);
         setPhase('complete');
@@ -72,19 +93,24 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     setProgress(0);
 
     setTimeout(() => {
-      runner.runGame(players, speed);
+      runner.runGame(players, speed, seed);
     }, 50);
-  }, [buildPlayers, speed]);
+  }, [buildPlayers, speed, parseSeed]);
 
   const handleBatchStart = useCallback(async () => {
+    const runId = ++runIdRef.current;
     const players = buildPlayers();
+    const seed = parseSeed();
+    setLastSeed(seed);
     const runner = new GameSimulationRunner({
-      onStateChange: () => {
-        forceRender(n => n + 1);
-      },
       onError: (err) => {
+        if (runIdRef.current !== runId) return;
         setErrors(prev => [...prev, err]);
         console.error('[Sim] Batch Error:', err);
+      },
+      onProgress: (completed, total) => {
+        if (runIdRef.current !== runId) return;
+        setBatchProgress(total > 0 ? completed / total : 0);
       },
     });
     runnerRef.current = runner;
@@ -95,11 +121,13 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
     setBatchProgress(0);
 
     setTimeout(async () => {
-      const result = await runner.runBatch(players, batchCount, speed);
+      const result = await runner.runBatch(players, batchCount, 'instant', seed);
+      if (runIdRef.current !== runId) return;
       setBatchResult(result);
+      setBatchProgress(1);
       setPhase('complete');
     }, 50);
-  }, [buildPlayers, batchCount, speed]);
+  }, [buildPlayers, batchCount, parseSeed]);
 
   const handlePause = useCallback(() => {
     runnerRef.current?.pause();
@@ -112,6 +140,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
   }, []);
 
   const handleAbort = useCallback(() => {
+    runIdRef.current++;
     runnerRef.current?.abort();
     setPhase('config');
     setTurnRecords([]);
@@ -209,6 +238,21 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
             </div>
           </div>
 
+          <div className="sim-config-section">
+            <h3>Seed (optional)</h3>
+            <div className="sim-batch-row">
+              <input
+                className="input"
+                type="text"
+                inputMode="numeric"
+                value={seedInput}
+                onChange={e => setSeedInput(e.target.value)}
+                placeholder="Random"
+              />
+              <span className="sim-batch-label">reproducible</span>
+            </div>
+          </div>
+
           <div className="sim-config-actions">
             <button className="btn btn-primary" onClick={handleStart}>Run Single Game</button>
             <button className="btn btn-secondary" onClick={handleBatchStart}>
@@ -288,7 +332,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
             {report && showReport && phase === 'complete' && (
               <div className="sim-report">
                 <h3>Game Over</h3>
-                {report.players.sort((a, b) => b.score - a.score).map((p, i) => (
+                {report.players.slice().sort((a, b) => b.score - a.score).map((p, i) => (
                   <div key={i} className={`sim-report-row ${i === 0 ? 'winner' : ''}`}>
                     <span className="sim-report-rank">{i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</span>
                     <span className="sim-report-name">{p.name}</span>
@@ -305,13 +349,29 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
               </div>
             )}
 
+            {phase === 'batch' && (
+              <div className="sim-report">
+                <h3>Batch Running…</h3>
+                <div className="sim-report-stats">
+                  <p>{Math.round(batchProgress * batchCount)} / {batchCount} games</p>
+                  <div className="batch-progress-track">
+                    <div className="batch-progress-fill" style={{ width: `${Math.round(batchProgress * 100)}%` }} />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {batchResult && phase === 'complete' && (
               <div className="sim-report">
                 <h3>Batch Results ({batchResult.totalGames} games)</h3>
                 <div className="sim-report-stats">
+                  {lastSeed !== null && <p>Base seed: {lastSeed}</p>}
+                  <p>Completed: {batchResult.completedGames} / {batchResult.totalGames}</p>
                   <p>Avg Turns: {batchResult.avgTurnsPerGame}</p>
                   <p>Avg Bingos/Game: {batchResult.avgBingosPerGame}</p>
                   <p>Avg Score/Game: {batchResult.avgScorePerGame}</p>
+                  <p>Illegal Moves: {batchResult.totalIllegalMoves}</p>
+                  <p>Fallback Passes: {batchResult.totalFallbackPasses}</p>
                   <h4>Win Counts</h4>
                   {Object.entries(batchResult.winCounts).sort((a, b) => b[1] - a[1]).map(([name, wins]) => (
                     <p key={name}>{name}: {wins} wins ({Math.round(wins / batchResult.totalGames * 100)}%)</p>

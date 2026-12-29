@@ -188,7 +188,7 @@ function renderMoveLog(
 
     let analysis = '';
     if (move.action.type === 'play') {
-      const analyses = turnAnalyses[move.turnNumber];
+      const analyses = turnAnalyses[i];
       if (analyses && analyses.length > 0) {
         const bestScore = analyses[analyses.length - 1].score;
         const rank = bestScore > 0
@@ -257,21 +257,22 @@ function renderTurnAnalysisTable(
   gameState: GameState,
   turnAnalyses: Record<number, AnalyzedMove[]>,
 ): string {
-  const turnKeys = Object.keys(turnAnalyses).map(Number).filter(t => {
-    const record = gameState.moveHistory.find(m => m.turnNumber === t);
+  // Keys are zero-based move indices in moveHistory.
+  const moveKeys = Object.keys(turnAnalyses).map(Number).filter(index => {
+    const record = gameState.moveHistory[index];
     return record && record.action.type === 'play';
   });
 
-  if (turnKeys.length === 0) return '';
+  if (moveKeys.length === 0) return '';
 
-  let html = `<div class="card"><div class="card-header">Turn Analysis (${turnKeys.length} turns analyzed)</div><div style="overflow-x:auto"><table>
-    <thead><tr><th>Turn</th><th>Word Played</th><th>Score</th><th>Best Word</th><th>Best Score</th><th>Rank</th></tr></thead><tbody>`;
+  let html = `<div class="card"><div class="card-header">Turn Analysis (${moveKeys.length} turns analyzed)</div><div style="overflow-x:auto"><table>
+    <thead><tr><th>Move</th><th>Word Played</th><th>Score</th><th>Best Word</th><th>Best Score</th><th>Rank</th></tr></thead><tbody>`;
 
-  for (const turn of turnKeys.sort((a, b) => a - b)) {
-    const record = gameState.moveHistory.find(m => m.turnNumber === turn);
+  for (const moveIndex of moveKeys.sort((a, b) => a - b)) {
+    const record = gameState.moveHistory[moveIndex];
     if (!record || record.action.type !== 'play') continue;
 
-    const moves = turnAnalyses[turn];
+    const moves = turnAnalyses[moveIndex];
     const playerScore = record.scoreGained;
     const bestScore = moves.length > 0 ? moves[moves.length - 1].score : 0;
     const rank = bestScore > 0
@@ -282,7 +283,7 @@ function renderTurnAnalysisTable(
 
     const isOptimal = playerScore >= bestScore;
     html += `<tr>
-      <td>${turn}</td>
+      <td>${moveIndex + 1}</td>
       <td>${escapeHtml(record.action.word)}</td>
       <td style="font-weight:700">${playerScore}</td>
       <td>${escapeHtml(bestWord)}</td>
