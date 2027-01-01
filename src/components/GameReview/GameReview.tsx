@@ -559,6 +559,47 @@ export function GameReview({ onClose }: GameReviewProps) {
             )}
           </section>
 
+          {review.matchAssessments && review.matchAssessments.length > 0 && (
+            <section className="review-match-assessments" aria-label="Match assessment">
+              <div className="review-match-head">
+                <h3>Match assessment</h3>
+                <span>How each bot suited your level this game, by accuracy</span>
+              </div>
+              <div className="review-match-cards">
+                {review.matchAssessments.map(assessment => {
+                  const bot = game.players[assessment.botIndex];
+                  const human = game.players[assessment.humanIndex];
+                  if (!bot || !human) return null;
+                  return (
+                    <div
+                      key={`${assessment.humanIndex}-${assessment.botIndex}`}
+                      className={`review-match-card verdict-${assessment.verdict}`}
+                    >
+                      <div className="review-match-card-head">
+                        <CharacterTile player={bot} mini />
+                        <strong>{assessment.headline}</strong>
+                      </div>
+                      <p className="review-match-detail">
+                        {human.name !== 'You' ? `${human.name}: ` : ''}{assessment.detail}
+                      </p>
+                      <div className="review-match-meta">
+                        <span className="review-match-acc">
+                          You {assessment.humanAccuracy} · {bot.name} {assessment.botAccuracy}
+                        </span>
+                        {assessment.suggestedBotName && (
+                          <span className="review-match-suggest">
+                            Try next: {assessment.suggestedBotName}
+                            {assessment.suggestedBotSkill ? ` (${assessment.suggestedBotSkill})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <div className="review-main">
             <section className="review-board-pane">
               <div className="review-nav">

@@ -6,6 +6,7 @@ import { leaveValueForCandidate, computeLeaveValue } from '../ai/leave';
 import { createBlankTile, createTile } from '../types/Tile';
 import { createStandardBoard, type BoardSquare } from '../types/BoardSquare';
 import { hashString } from '../utils/random';
+import { BOT_PERSONAS } from '../types/Player';
 
 export type ReviewClass =
   | 'brilliant'
@@ -192,6 +193,23 @@ export interface ReviewTimelinePoint {
   winPct: number;
 }
 
+export type MatchVerdict = 'well-matched' | 'edging-easy' | 'edging-hard' | 'too-easy' | 'too-strong' | 'insufficient-data';
+
+export interface MatchAssessment {
+  humanIndex: number;
+  botIndex: number;
+  botName: string;
+  verdict: MatchVerdict;
+  headline: string;
+  detail: string;
+  /** Human accuracy minus bot accuracy (percentage points). */
+  accuracyGap: number;
+  humanAccuracy: number;
+  botAccuracy: number;
+  suggestedBotName?: string;
+  suggestedBotSkill?: string;
+}
+
 export interface GameReviewData {
   version: number;
   gameId: string;
@@ -202,17 +220,18 @@ export interface GameReviewData {
   reason?: string;
   turns: ReviewTurn[];
   players: ReviewPlayerStats[];
+  matchAssessments: MatchAssessment[];
   timeline: ReviewTimelinePoint[];
   analyzedAt: number;
   settings: { topK: number; plies: number | null; maxMs: number };
 }
 
-export const REVIEW_VERSION = 3;
+export const REVIEW_VERSION = 4;
 const TOP_K = 3;
 const REVIEW_PLIES = 3;
 const REVIEW_MAX_MS = 1400;
 const REVIEW_ITERATIONS = 600;
-const CACHE_PREFIX = 'nigel_review_v3_';
+const CACHE_PREFIX = 'nigel_review_v4_';
 const STATIC_ACCURACY_MULTIPLIER = 4;
 
 function emptyClassCounts(): ReviewClassCounts {
@@ -990,6 +1009,7 @@ export async function runGameReview(
     reviewable: true,
     turns,
     players: [],
+    matchAssessments: [],
     timeline: [],
     analyzedAt: Date.now(),
     settings: { topK: TOP_K, plies: basis === 'simulation' ? REVIEW_PLIES : null, maxMs: REVIEW_MAX_MS },
@@ -1391,6 +1411,112 @@ export async function runGameReview(
     };
   });
 
+  // Match assessments: how well each bot's demonstrated level (its accuracy
+  // over the same graded moves) suited each human. Accuracy is used rather
+  // than the final score so rack luck does not dominate the judgement.
+  const ladder = [...BOT_PERSONAS].sort((a, b) => a.rating - b.rating);
+  const neighbourBot = (botId: string | null | undefined, direction: 1 | -1) => {
+    if (!botId) return undefined;
+    const index = ladder.findIndex(bot => bot.id === botId);
+    if (index < 0) return undefined;
+    return ladder[Math.min(ladder.length - 1, Math.max(0, index + direction))];
+  };
+  const matchAssessments: MatchAssessment[] = [];
+  game.players.forEach((human, humanIndex) => {
+    if (human.type !== 'human') return;
+    const humanStats = players[humanIndex];
+    game.players.forEach((bot, botIndex) => {
+      if (bot.type !== 'computer') return;
+      const botStats = players[botIndex];
+      const gap = humanStats.accuracy - botStats.accuracy;
+      const samples = `over ${humanStats.gradedMoves} graded move${humanStats.gradedMoves === 1 ? '' : 's'}`;
+      if (humanStats.gradedMoves < 8 || botStats.gradedMoves === 0) {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'insufficient-data',
+          headline: `Not enough graded moves to judge the match with ${bot.name}`,
+          detail: `Based on only ${humanStats.gradedMoves} graded human move${humanStats.gradedMoves === 1 ? '' : 's'} this game — play a full game and the review can compare accuracy fairly.`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+        });
+        return;
+      }
+      const baseDetail = `Your accuracy was ${humanStats.accuracy} vs ${bot.name}'s ${botStats.accuracy} ${samples}. One game is a small sample — rack luck matters — so treat this as directional.`;
+      const nextUp = neighbourBot(bot.botId, 1);
+      const nextDown = neighbourBot(bot.botId, -1);
+      if (gap >= 13) {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'too-easy',
+          headline: `${bot.name} may be too easy for you right now`,
+          detail: `${baseDetail}${nextUp && nextUp.id !== bot.botId ? ` Try ${nextUp.name} (${nextUp.skill}, ${nextUp.rating}) for a sterner test.` : ' That is already the top of the ladder — a rematch at full strength is the sterner test.'}`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+          suggestedBotName: nextUp && nextUp.id !== bot.botId ? nextUp.name : undefined,
+          suggestedBotSkill: nextUp && nextUp.id !== bot.botId ? nextUp.skill : undefined,
+        });
+      } else if (gap <= -13) {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'too-strong',
+          headline: `${bot.name} is stretching you at the moment`,
+          detail: `${baseDetail}${nextDown && nextDown.id !== bot.botId ? ` For a closer game, ${nextDown.name} (${nextDown.skill}, ${nextDown.rating}) sits a rung below — or keep ${bot.name} as a stretch opponent.` : ' Keep this bot as a stretch opponent while you build up.'}`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+          suggestedBotName: nextDown && nextDown.id !== bot.botId ? nextDown.name : undefined,
+          suggestedBotSkill: nextDown && nextDown.id !== bot.botId ? nextDown.skill : undefined,
+        });
+      } else if (gap >= 7) {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'edging-easy',
+          headline: `You had the edge on ${bot.name} — closely suited`,
+          detail: `${baseDetail}${nextUp && nextUp.id !== bot.botId ? ` If that felt comfortable, ${nextUp.name} is the next rung up.` : ''}`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+          suggestedBotName: nextUp && nextUp.id !== bot.botId ? nextUp.name : undefined,
+          suggestedBotSkill: nextUp && nextUp.id !== bot.botId ? nextUp.skill : undefined,
+        });
+      } else if (gap <= -7) {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'edging-hard',
+          headline: `${bot.name} had the edge — a good stretch opponent`,
+          detail: `${baseDetail} The gap is small enough that this is a well-judged challenge rather than a mismatch.`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+        });
+      } else {
+        matchAssessments.push({
+          humanIndex,
+          botIndex,
+          botName: bot.name,
+          verdict: 'well-matched',
+          headline: `${bot.name} is well suited to your current level`,
+          detail: `${baseDetail} Accuracy this close means the bot's demonstrated level matched yours this game.`,
+          accuracyGap: gap,
+          humanAccuracy: humanStats.accuracy,
+          botAccuracy: botStats.accuracy,
+        });
+      }
+    });
+  });
+
   // Timeline: player 1's win chance with best play after each turn (simulation only).
   const timeline: ReviewTimelinePoint[] = [];
   if (basis === 'simulation') {
@@ -1412,6 +1538,7 @@ export async function runGameReview(
     ...base,
     turns,
     players,
+    matchAssessments,
     timeline,
     analyzedAt: Date.now(),
   };
