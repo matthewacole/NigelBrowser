@@ -159,6 +159,18 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
                   onChange={e => updateSettings({ moveFeedbackEnabled: e.target.checked })}
                 />
               </label>
+
+              <label
+                className="setting-row"
+                title="On phones, zoom the board to 2× and centre it on the latest move at the start of your turn. You can still pinch or use the board zoom button."
+              >
+                <span>Camera Zoom on Mobile</span>
+                <input
+                  type="checkbox"
+                  checked={settings.cameraZoom}
+                  onChange={e => updateSettings({ cameraZoom: e.target.checked })}
+                />
+              </label>
             </div>
 
             <div className="settings-version">{APP_VERSION}</div>

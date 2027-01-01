@@ -8,6 +8,8 @@ export interface Settings {
   autoRecallOnInvalid: boolean;
   soundEnabled: boolean;
   moveFeedbackEnabled: boolean;
+  /** Mobile: zoom the board to 2× and centre on the latest move at the start of each human turn. */
+  cameraZoom: boolean;
 }
 
 const defaultSettings: Settings = {
@@ -18,6 +20,7 @@ const defaultSettings: Settings = {
   autoRecallOnInvalid: false,
   soundEnabled: true,
   moveFeedbackEnabled: true,
+  cameraZoom: true,
 };
 
 function loadSettings(): Settings {

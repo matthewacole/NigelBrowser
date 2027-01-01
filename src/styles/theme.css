@@ -1,4 +1,4 @@
-:root,
+﻿:root,
 [data-theme="dark"] {
   --bg-primary: #1a1a2e;
   --bg-secondary: #16213e;
@@ -1152,7 +1152,7 @@ html {
     margin: 0 auto;
   }
 
-  .board-container-mobile .board-grid {
+  .board-container-mobile .board-viewport {
     border-width: 1.5px;
     border-radius: 6px;
   }
@@ -3754,7 +3754,7 @@ button,
   margin-bottom: 78px;
 }
 
-.try-move-body .board-grid {
+.try-move-body .board-viewport {
   border-color: #8b5cf6;
 }
 

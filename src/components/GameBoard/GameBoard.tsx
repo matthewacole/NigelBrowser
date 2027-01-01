@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { Tile as TileType } from '../../types/Tile';
 import type { Move } from '../../types/Move';
 import { useGame } from '../../state/GameContext';
+import { useSettings } from '../../state/SettingsContext';
 import { useResponsive } from '../../hooks/useResponsive';
 import { BoardGrid, type BoardGridHandle } from '../Board/BoardGrid';
 
@@ -25,6 +26,7 @@ interface GameBoardProps {
 
 export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const { state, dispatch, attemptPlay, exchangeTiles, pass: passTurn, forfeit } = useGame();
+  const { settings } = useSettings();
   const { isMobile, isTablet, isTouchDevice } = useResponsive();
   const sidebarWidth = isMobile ? 0 : isTablet ? 220 : 280;
   const boardPadding = isMobile ? 4 : 32;
@@ -44,6 +46,31 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const currentPlayer = state.game.players[state.game.currentPlayerIndex];
   const isAIThinking = state.game.players[state.game.currentPlayerIndex]?.type === 'computer';
   const analysisEnabled = state.game.analysisEnabled !== false;
+
+  // Mobile camera: a fresh key at the start of each human turn zooms to the
+  // latest played tiles (or the centre star on the opening turn).
+  const camera = useMemo(() => {
+    if (!isMobile || state.game.phase !== 'playing') {
+      return { key: null as string | null, focus: null as { row: number; col: number } | null };
+    }
+    const player = state.game.players[state.game.currentPlayerIndex];
+    if (!player || player.type !== 'human') return { key: null, focus: null };
+    let focus = { row: 7, col: 7 };
+    for (let i = state.game.moveHistory.length - 1; i >= 0; i--) {
+      const action = state.game.moveHistory[i]?.action;
+      if (action && action.type === 'play' && action.placements && action.placements.length > 0) {
+        const placements = action.placements;
+        const count = placements.length;
+        focus = {
+          row: Math.round(placements.reduce((sum, p) => sum + p.row, 0) / count),
+          col: Math.round(placements.reduce((sum, p) => sum + p.col, 0) / count),
+        };
+        break;
+      }
+    }
+    const key = `${state.game.gameId}:${state.game.currentPlayerIndex}:${state.game.moveHistory.length}:${state.game.turnNumber}`;
+    return { key, focus };
+  }, [isMobile, state.game.phase, state.game.players, state.game.currentPlayerIndex, state.game.moveHistory, state.game.gameId, state.game.turnNumber]);
 
   const visibleRack = (currentPlayer?.rack ?? []).filter(t => !placedTileIds.includes(t.id));
 
@@ -232,6 +259,10 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             selectedTileId={selectedTileId}
             onSelectRackTile={handleSelectRackTile}
             hintCandidate={previewCandidate}
+            zoomable
+            autoCamera={settings.cameraZoom}
+            cameraKey={camera.key}
+            focusCell={camera.focus}
           />
         </div>
 
