@@ -1,0 +1,14 @@
+{
+  "name": "NigelBrowser — Scrabble",
+  "short_name": "Nigel",
+  "description": "Scrabble-style word game with bot opponents, full game analysis and player progress tracking.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#1a1a2e",
+  "theme_color": "#1a1a2e",
+  "icons": [
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

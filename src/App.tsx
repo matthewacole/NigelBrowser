@@ -7,6 +7,7 @@ import { GameBoard } from './components/GameBoard/GameBoard';
 import { GameOver } from './components/GameOver/GameOver';
 import { GameReview } from './components/GameReview/GameReview';
 import { GameSimulator } from './components/GameSimulator/GameSimulator';
+import { PlayerProgress } from './components/Progress/PlayerProgress';
 import { NigelLogo } from './components/NigelLogo/NigelLogo';
 import { solverManager } from './solver/SolverManager';
 import { wordValidator } from './engine/WordValidator';
@@ -21,6 +22,7 @@ function AppContent() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showSimulator, setShowSimulator] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
   const [showReview, setShowReview] = useState(false);
 
   useEffect(() => {
@@ -72,9 +74,17 @@ function AppContent() {
     );
   }
 
+  if (showProgress) {
+    return (
+      <div className="app">
+        <PlayerProgress onClose={() => setShowProgress(false)} />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
-      {phase === 'setup' && <MainMenu onSimulatorLaunch={() => setShowSimulator(true)} />}
+      {phase === 'setup' && <MainMenu onSimulatorLaunch={() => setShowSimulator(true)} onProgressLaunch={() => setShowProgress(true)} />}
       {phase === 'playing' && <GameBoard onSimulatorLaunch={() => setShowSimulator(true)} />}
       {phase === 'gameOver' && (
         showReview ? (

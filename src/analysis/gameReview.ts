@@ -5,8 +5,9 @@ import { rankCandidates } from '../ai/AIPolicy';
 import { leaveValueForCandidate, computeLeaveValue } from '../ai/leave';
 import { createBlankTile, createTile } from '../types/Tile';
 import { createStandardBoard, type BoardSquare } from '../types/BoardSquare';
-import { hashString } from '../utils/random';
+import { hashString, createRng } from '../utils/random';
 import { BOT_PERSONAS } from '../types/Player';
+import { TILE_DISTRIBUTION } from '../types/Constants';
 
 export type ReviewClass =
   | 'brilliant'
@@ -183,6 +184,14 @@ export interface ReviewPlayerStats {
   totalEquityLoss: number;
   avgEquityLoss: number;
   accuracy: number;
+  /** Cross Bot-style Strategy score, 1–99 (0 when nothing was graded). */
+  strategyScore: number;
+  /** Cross Bot-style Luck score, 1–99, from tiles actually drawn. */
+  luckScore: number;
+  /** Count of bad-tone insight factors on costly moves, by kind. */
+  factorCounts: Partial<Record<ReviewFactorKind, number>>;
+  /** Bingo plays (7 tiles placed) by this player. */
+  bingos: number;
   /** Most frequent negative factors on costly moves, e.g. weak leaves. */
   focusAreas: { kind: ReviewFactorKind; label: string; count: number }[];
 }
@@ -226,12 +235,12 @@ export interface GameReviewData {
   settings: { topK: number; plies: number | null; maxMs: number };
 }
 
-export const REVIEW_VERSION = 4;
+export const REVIEW_VERSION = 5;
 const TOP_K = 3;
 const REVIEW_PLIES = 3;
 const REVIEW_MAX_MS = 1400;
 const REVIEW_ITERATIONS = 600;
-const CACHE_PREFIX = 'nigel_review_v4_';
+const CACHE_PREFIX = 'nigel_review_v5_';
 const STATIC_ACCURACY_MULTIPLIER = 4;
 
 function emptyClassCounts(): ReviewClassCounts {
@@ -981,6 +990,118 @@ function buildUngradedTurn(
   };
 }
 
+function multisetSubtract(rack: string[], remove: string[]): string[] {
+  const remaining = [...rack];
+  for (const letter of remove) {
+    const index = remaining.indexOf(letter);
+    if (index >= 0) remaining.splice(index, 1);
+  }
+  return remaining;
+}
+
+function multisetDiff(positive: string[], negative: string[]): string[] {
+  const pool = [...negative];
+  const diff: string[] = [];
+  for (const letter of positive) {
+    const index = pool.indexOf(letter);
+    if (index >= 0) pool.splice(index, 1);
+    else diff.push(letter);
+  }
+  return diff;
+}
+
+/**
+ * Cross Bot-style Luck score (1–99): how favourable the tiles a player
+ * actually *drew* were. Draws are reconstructed from snapshots — retained
+ * tiles are the previous rack minus what was played/exchanged/passed-kept,
+ * and drawn tiles are whatever else is in the current rack. Each draw event
+ * is scored with the leave-flexibility model against random draws of the
+ * same size from the unseen pool. Exchange draws are skipped in saves that
+ * predate exchanged-tile recording. Deterministic per game.
+ */
+export function computeLuckScores(game: GameState): number[] {
+  const scores: number[] = game.players.map(() => 50);
+  const LUCK_SAMPLES = 256;
+
+  game.players.forEach((_player, playerIndex) => {
+    const ownMoves = game.moveHistory
+      .map((move, moveIndex) => ({ move, moveIndex }))
+      .filter(entry => entry.move.playerIndex === playerIndex && !!entry.move.snapshot);
+    let weightedSum = 0;
+    let totalTiles = 0;
+    let previous: { move: RecordedMove; snapshot: MoveSnapshot } | null = null;
+
+    for (const { move, moveIndex } of ownMoves) {
+      const snapshot = move.snapshot!;
+      const currentRack = snapshot.rack.map(letter => letter.toUpperCase());
+      let drawn: string[] | null = null;
+
+      if (!previous) {
+        drawn = currentRack;
+      } else {
+        const previousRack = previous.snapshot.rack.map(letter => letter.toUpperCase());
+        const previousAction = previous.move.action;
+        if (previousAction.type === 'play') {
+          const used = (previousAction.placements ?? []).map(p => (p.isBlank ? '?' : p.letter.toUpperCase()));
+          drawn = multisetDiff(currentRack, multisetSubtract(previousRack, used));
+        } else if (previousAction.type === 'pass') {
+          drawn = multisetDiff(currentRack, previousRack);
+        } else if (previousAction.tiles) {
+          const exchanged = previousAction.tiles.map(letter => letter.toUpperCase());
+          drawn = multisetDiff(currentRack, multisetSubtract(previousRack, exchanged));
+        }
+        // Older exchanges without recorded tiles cannot be reconstructed.
+      }
+
+      if (drawn && drawn.length > 0) {
+        // Unseen pool: full distribution minus board tiles minus mover's rack.
+        const poolCounts = new Map<string, number>();
+        for (const [letter, info] of Object.entries(TILE_DISTRIBUTION)) poolCounts.set(letter, info.count);
+        const decrement = (letter: string) => {
+          poolCounts.set(letter, Math.max(0, (poolCounts.get(letter) ?? 0) - 1));
+        };
+        for (const row of snapshot.rows) {
+          for (const ch of row) {
+            if (/[a-z]/.test(ch)) decrement('?');
+            else if (/[A-Z]/.test(ch)) decrement(ch);
+          }
+        }
+        for (const letter of currentRack) decrement(letter);
+        const pool: string[] = [];
+        for (const [letter, count] of poolCounts.entries()) {
+          for (let i = 0; i < count; i++) pool.push(letter);
+        }
+
+        if (pool.length >= drawn.length) {
+          const actualValue = computeLeaveValue(drawn, snapshot.bagCount);
+          const rng = createRng(hashString(`${game.gameId}:luck:${playerIndex}:${moveIndex}`) >>> 0);
+          let betterOrEqual = 0;
+          for (let sample = 0; sample < LUCK_SAMPLES; sample++) {
+            const bag = [...pool];
+            const subset: string[] = [];
+            for (let i = 0; i < drawn.length; i++) {
+              const pick = Math.floor(rng() * bag.length);
+              subset.push(bag.splice(pick, 1)[0]);
+            }
+            if (computeLeaveValue(subset, snapshot.bagCount) <= actualValue) betterOrEqual++;
+          }
+          const percentile = betterOrEqual / LUCK_SAMPLES;
+          weightedSum += percentile * drawn.length;
+          totalTiles += drawn.length;
+        }
+      }
+
+      previous = { move, snapshot };
+    }
+
+    if (totalTiles > 0) {
+      scores[playerIndex] = Math.min(99, Math.max(1, Math.round(100 * (weightedSum / totalTiles))));
+    }
+  });
+
+  return scores;
+}
+
 export interface RunGameReviewOptions {
   onProgress?: (completed: number, total: number, label: string) => void;
   shouldCancel?: () => boolean;
@@ -1333,6 +1454,7 @@ export async function runGameReview(
   }
 
   // Player summaries.
+  const luckScores = computeLuckScores(game);
   const players: ReviewPlayerStats[] = game.players.map((_player, playerIndex) => {
     const counts = emptyClassCounts();
     let gradedMoves = 0;
@@ -1345,10 +1467,14 @@ export async function runGameReview(
     let totalSpreadLoss = 0;
     let totalEquityLoss = 0;
     let accuracySum = 0;
+    let bingos = 0;
     const focusCount = new Map<ReviewFactorKind, number>();
     for (const turn of turns) {
       if (turn.playerIndex !== playerIndex) continue;
-      if (turn.action === 'play') totalPlayMoves++;
+      if (turn.action === 'play') {
+        totalPlayMoves++;
+        if (turn.playedCells.length === 7) bingos++;
+      }
       else if (turn.action === 'pass') passCount++;
       else if (turn.action === 'exchange') exchangeCount++;
       if (turn.ungraded || !turn.moveClass) {
@@ -1407,6 +1533,10 @@ export async function runGameReview(
       totalEquityLoss,
       avgEquityLoss: gradedMoves > 0 ? totalEquityLoss / gradedMoves : 0,
       accuracy: gradedMoves > 0 ? Math.round(accuracySum / gradedMoves) : 0,
+      strategyScore: gradedMoves > 0 ? Math.min(99, Math.max(1, Math.round(accuracySum / gradedMoves))) : 0,
+      luckScore: luckScores[playerIndex] ?? 50,
+      factorCounts: Object.fromEntries(focusCount.entries()),
+      bingos,
       focusAreas,
     };
   });
@@ -1542,6 +1672,46 @@ export async function runGameReview(
     timeline,
     analyzedAt: Date.now(),
   };
+}
+
+type ReviewProgressListener = (completed: number, total: number, label: string) => void;
+
+interface InflightReview {
+  promise: Promise<GameReviewData>;
+  listeners: Set<ReviewProgressListener>;
+}
+
+const inflightReviews = new Map<string, InflightReview>();
+
+/**
+ * Dedupe concurrent review computations for the same game (background
+ * progression recorder + Game Review page). Progress listeners registered
+ * later still receive updates.
+ */
+export function runGameReviewShared(
+  game: GameState,
+  onProgress?: ReviewProgressListener,
+  shouldCancel?: () => boolean,
+): Promise<GameReviewData> {
+  const key = `${game.gameId}:${gameSignature(game)}`;
+  let entry = inflightReviews.get(key);
+  if (!entry) {
+    const listeners = new Set<ReviewProgressListener>();
+    if (onProgress) listeners.add(onProgress);
+    const promise = runGameReview(game, {
+      onProgress: (completed, total, label) => {
+        for (const listener of listeners) listener(completed, total, label);
+      },
+      shouldCancel,
+    }).finally(() => {
+      inflightReviews.delete(key);
+    });
+    entry = { promise, listeners };
+    inflightReviews.set(key, entry);
+  } else if (onProgress) {
+    entry.listeners.add(onProgress);
+  }
+  return entry.promise;
 }
 
 /**

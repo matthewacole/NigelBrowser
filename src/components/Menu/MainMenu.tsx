@@ -23,9 +23,10 @@ const TAGLINES = [
 
 interface MainMenuProps {
   onSimulatorLaunch?: () => void;
+  onProgressLaunch?: () => void;
 }
 
-export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
+export function MainMenu({ onSimulatorLaunch, onProgressLaunch }: MainMenuProps) {
   const { startNewGame, getSavedGameExists, loadSavedGame } = useGame();
   const [showSetup, setShowSetup] = useState(false);
   const [showDict, setShowDict] = useState(false);
@@ -80,6 +81,16 @@ export function MainMenu({ onSimulatorLaunch }: MainMenuProps) {
               <span className="menu-card-subtitle">Start a fresh game</span>
             </div>
           </button>
+
+          {onProgressLaunch && (
+            <button className="menu-card" onClick={onProgressLaunch}>
+              <span className="menu-icon">📈</span>
+              <div>
+                <span className="menu-card-title">Player Progress</span>
+                <span className="menu-card-subtitle">Your growth, tips and history</span>
+              </div>
+            </button>
+          )}
 
           <button className="menu-card" onClick={() => setShowDict(true)}>
             <span className="menu-icon">📖</span>

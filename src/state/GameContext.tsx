@@ -16,6 +16,8 @@ import { createRng, hashString } from '../utils/random';
 import { leaveValueForCandidate } from '../ai/leave';
 import { evaluateMoveQuality } from '../ai/moveGrading';
 import { TOTAL_TILES } from '../types/Constants';
+import { runGameReviewShared, saveReviewCache } from '../analysis/gameReview';
+import { recordGameHistory, hasHistoryEntry } from '../analysis/playerHistory';
 
 interface GameContextValue {
   state: AppState;
@@ -54,6 +56,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const pendingAnalysisRef = useRef<AnalysisSnapshot | null>(null);
+  const historyGenerationRef = useRef(0);
+  const historyScheduledRef = useRef<Set<string>>(new Set());
 
   const getSavedGameExists = useCallback(() => hasSavedGame(), []);
 
@@ -96,6 +100,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const startNewGame = useCallback((players: Player[], options?: { analysisEnabled?: boolean }) => {
     debugLogger.clear();
+    historyGenerationRef.current++;
     solverManager.cancelAll();
     pendingAnalysisRef.current = null;
     dispatch({ type: 'NEW_GAME', players, analysisEnabled: options?.analysisEnabled !== false });
@@ -104,6 +109,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const loadSavedGameAction = useCallback((): boolean => {
     const saved = loadGame();
     if (saved) {
+      historyGenerationRef.current++;
       solverManager.cancelAll();
       pendingAnalysisRef.current = null;
       dispatch({ type: 'LOAD_GAME', state: saved });
@@ -111,6 +117,50 @@ export function GameProvider({ children }: { children: ReactNode }) {
     }
     return false;
   }, []);
+
+  // Background full analysis at game end: feeds the player progression
+  // history with the same grades as the Game Review, and warms its cache.
+  // Cancellable when a new game starts; never blocks the Game Over screen.
+  useEffect(() => {
+    if (state.quiet || state.game.phase !== 'gameOver') return;
+    const game = state.game;
+    const gameId = game.gameId;
+    if (historyScheduledRef.current.has(gameId)) return;
+    if (!game.players.some(player => player.type === 'human')) return;
+    if (hasHistoryEntry(gameId)) {
+      historyScheduledRef.current.add(gameId);
+      return;
+    }
+    historyScheduledRef.current.add(gameId);
+    const token = historyGenerationRef.current;
+    const endedByForfeit = state.ui.lastMoveDescription?.includes('forfeited') ?? false;
+    let cancelled = false;
+    let timer = 0;
+    const run = async () => {
+      if (cancelled || token !== historyGenerationRef.current) return;
+      if (document.hidden) {
+        timer = window.setTimeout(run, 5000);
+        return;
+      }
+      try {
+        const review = await runGameReviewShared(game, undefined, () => token !== historyGenerationRef.current);
+        if (cancelled || token !== historyGenerationRef.current) return;
+        if (review.reviewable) {
+          saveReviewCache(review);
+          recordGameHistory(game, review, endedByForfeit);
+        }
+      } catch (error) {
+        debugLogger.log(game.turnNumber, '', 'STATE', `Background analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    timer = window.setTimeout(run, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // Re-run only when a new finished game appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.game.phase, state.game.gameId, state.quiet, state.ui.lastMoveDescription]);
 
   const attemptPlay = useCallback((move: Move) => {
     const current = stateRef.current;

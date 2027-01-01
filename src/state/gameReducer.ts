@@ -434,7 +434,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
       return {
         ...state,
         game: newGame,
-        ui: { ...state.ui, showGameOver: true, winners: sortedWinners(newGame), errorMessage: null },
+        ui: { ...state.ui, lastMoveDescription: `${newGame.players[newGame.currentPlayerIndex]?.name ?? 'Player'} forfeited the game`, showGameOver: true, winners: sortedWinners(newGame), errorMessage: null },
       };
     }
 

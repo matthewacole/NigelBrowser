@@ -8,7 +8,7 @@ import {
   boardFromRows,
   loadReviewCache,
   reviewAnalyses,
-  runGameReview,
+  runGameReviewShared,
   saveReviewCache,
   type GameReviewData,
   type ReviewCandidate,
@@ -54,41 +54,69 @@ function candidateRank(candidate: ReviewCandidate, isStatic: boolean): number {
   return isStatic ? candidate.staticEquity : (candidate.win ?? candidate.staticEquity);
 }
 
+function winStateWord(pct: number): 'Winning' | 'Even' | 'Losing' {
+  if (pct >= 55) return 'Winning';
+  if (pct <= 45) return 'Losing';
+  return 'Even';
+}
+
 function WinGraph({
   timeline,
   selectedIndex,
   onSelect,
+  playerNames,
 }: {
   timeline: ReviewTimelinePoint[];
   selectedIndex: number;
   onSelect: (turnIndex: number) => void;
+  playerNames?: string[];
 }) {
   if (timeline.length === 0) return null;
-  const width = 320;
-  const height = 86;
-  const padX = 6;
-  const padY = 8;
+  const width = 360;
+  const height = 118;
+  const padX = 8;
+  const padTop = 14;
+  const padBottom = 8;
   const innerW = width - padX * 2;
-  const innerH = height - padY * 2;
+  const innerH = height - padTop - padBottom;
+  const yFor = (pct: number) => padTop + (1 - Math.max(0, Math.min(100, pct)) / 100) * innerH;
   const maxIdx = Math.max(1, timeline.length - 1);
   const points = timeline.map((point, index) => ({
     x: padX + (index / maxIdx) * innerW,
-    y: padY + (1 - Math.max(0, Math.min(100, point.winPct)) / 100) * innerH,
+    y: yFor(point.winPct),
     point,
     index,
   }));
   const polyline = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   const markerIndex = Math.max(0, Math.min(points.length - 1, selectedIndex + 1));
   const marker = points[markerIndex];
+  const markerPct = timeline[markerIndex]?.winPct ?? 50;
+  const stateWord = winStateWord(markerPct);
+  const player1 = playerNames?.[0] ?? 'Player 1';
+  const player2 = playerNames?.[1] ?? 'Player 2';
 
   return (
-    <div className="review-graph">
+    <div className="review-graph review-control-graph">
       <div className="review-graph-head">
-        <span>Player 1 win chance</span>
-        <span className="review-graph-value">{timeline[markerIndex]?.winPct.toFixed(1)}%</span>
+        <span>Control of the game — {player1} win chance</span>
+        <span className="review-graph-value">{markerPct.toFixed(1)}% · {stateWord}</span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Player 1 winning chance across the game">
-        <line x1={padX} x2={width - padX} y1={padY + innerH / 2} y2={padY + innerH / 2} className="review-graph-mid" />
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={`Control of the game: ${player1} winning chance across the game. Currently ${player1} is ${stateWord.toLowerCase()} at ${markerPct.toFixed(1)}%.`}
+      >
+        {/* Winning / Even / Losing bands around the 50% line. */}
+        <rect x={padX} y={padTop} width={innerW} height={yFor(55) - padTop} className="control-band band-winning" />
+        <rect x={padX} y={yFor(55)} width={innerW} height={yFor(45) - yFor(55)} className="control-band band-even" />
+        <rect x={padX} y={yFor(45)} width={innerW} height={padTop + innerH - yFor(45)} className="control-band band-losing" />
+        {[25, 75].map(pct => (
+          <line key={pct} x1={padX} x2={width - padX} y1={yFor(pct)} y2={yFor(pct)} className="review-graph-grid" />
+        ))}
+        <line x1={padX} x2={width - padX} y1={yFor(50)} y2={yFor(50)} className="review-graph-mid" />
+        <text x={padX + 4} y={padTop + 9} className="control-label label-winning">Winning — {player1}</text>
+        <text x={padX + 4} y={yFor(50) - 3} className="control-label label-even">Even</text>
+        <text x={padX + 4} y={padTop + innerH - 3} className="control-label label-losing">Losing — {player2} winning</text>
         <polyline points={polyline} className="review-graph-line" />
         {points.map(p => (
           <circle
@@ -99,7 +127,7 @@ function WinGraph({
             className={`review-graph-point ${p.index === markerIndex ? 'active' : ''}`}
             onClick={() => onSelect(Math.max(0, p.point.moveIndex))}
           >
-            <title>{p.point.moveIndex < 0 ? 'Start' : `After ${p.point.moveIndex + 1} move${p.point.moveIndex === 0 ? '' : 's'}`}: {p.point.winPct.toFixed(1)}%</title>
+            <title>{p.point.moveIndex < 0 ? 'Start' : `After ${p.point.moveIndex + 1} move${p.point.moveIndex === 0 ? '' : 's'}`}: {p.point.winPct.toFixed(1)}% — {player1} {winStateWord(p.point.winPct).toLowerCase()}</title>
           </circle>
         ))}
         {marker && <circle cx={marker.x} cy={marker.y} r={3} className="review-graph-dot" />}
@@ -168,11 +196,8 @@ export function GameReview({ onClose }: GameReviewProps) {
     if (review) return;
     setRunning(true);
     setError(null);
-    runGameReview(game, {
-      onProgress: (completed, total, label) => {
-        if (!cancelledRef.current) setProgress({ completed, total, label });
-      },
-      shouldCancel: () => cancelledRef.current,
+    runGameReviewShared(game, (completed, total, label) => {
+      if (!cancelledRef.current) setProgress({ completed, total, label });
     })
       .then(data => {
         if (cancelledRef.current) return;
@@ -351,6 +376,44 @@ export function GameReview({ onClose }: GameReviewProps) {
     [activeSnapshot]
   );
 
+  const keyMoments = useMemo(() => {
+    if (!review?.reviewable) return [] as { index: number; label: string; turn: ReviewTurn }[];
+    const humanIndex = game.players.findIndex(player => player.type === 'human');
+    const picks = new Map<number, string>();
+    const add = (index: number, label: string) => {
+      if (index >= 0 && index < turns.length && !picks.has(index)) picks.set(index, label);
+    };
+    // Biggest control swing on the win-chance timeline.
+    let bestSwing = 0;
+    let swingIndex = -1;
+    for (let i = 1; i < review.timeline.length; i++) {
+      const swing = Math.abs(review.timeline[i].winPct - review.timeline[i - 1].winPct);
+      if (swing > bestSwing) {
+        bestSwing = swing;
+        swingIndex = review.timeline[i].moveIndex;
+      }
+    }
+    if (swingIndex >= 0 && bestSwing >= 5) add(swingIndex, 'Control swing');
+    const humanTurns = turns
+      .map((turn, index) => ({ turn, index }))
+      .filter(entry => entry.turn.playerIndex === humanIndex && !entry.turn.ungraded);
+    const lossOf = (turn: ReviewTurn) => ((turn.gradingBasis ?? review.basis) === 'static' ? turn.equityLoss : turn.winLoss * 100);
+    const worst = humanTurns.reduce<{ index: number; loss: number } | null>((worstEntry, entry) => {
+      const loss = lossOf(entry.turn);
+      return !worstEntry || loss > worstEntry.loss ? { index: entry.index, loss } : worstEntry;
+    }, null);
+    if (worst) add(worst.index, 'Costliest move');
+    const standout = humanTurns.find(entry => entry.turn.moveClass === 'brilliant' || entry.turn.moveClass === 'great');
+    if (standout) add(standout.index, 'Standout play');
+    const missedBingo = humanTurns.find(entry =>
+      entry.turn.insight?.factors.some(factor => factor.kind === 'bingo' && factor.tone === 'bad'));
+    if (missedBingo) add(missedBingo.index, 'Missed bingo');
+    return [...picks.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, 4)
+      .map(([index, label]) => ({ index, label, turn: turns[index] }));
+  }, [review, turns, game.players]);
+
   const bestCandidate = activeTurn?.candidates.find(candidate => candidate.key === activeTurn.bestKey);
   const turnIsStatic = (activeTurn?.gradingBasis ?? review?.basis) === 'static';
   const staticGame = game.players.length !== 2;
@@ -439,16 +502,20 @@ export function GameReview({ onClose }: GameReviewProps) {
                       <div
                         className="review-accuracy"
                         title={isStatic
-                          ? 'Average move accuracy based on static equity loss (score + leave).'
-                          : "Average move accuracy: 100 for the engine's top simulated move, 0 at a 12% win-chance loss or worse."}
+                          ? 'Strategy score (1–99): average move accuracy based on static equity loss (score + leave).'
+                          : "Strategy score (1–99): average move accuracy — 99 for the engine's top simulated moves, dropping to 1 at a 12% win-chance loss or worse."}
                       >
-                        {stats.accuracy}
-                        <small>accuracy</small>
+                        {stats.strategyScore > 0 ? stats.strategyScore : '—'}
+                        <small>strategy</small>
                       </div>
                     </div>
                     <div className="review-stat-grid">
                       <span>Engine's choice</span>
                       <strong>{stats.engineChoices} / {stats.gradedMoves}</strong>
+                      <span title="How lucky you were in drawing tiles: tiles you actually drew each turn, rated 1–99 against random draws of the same size.">Luck (tiles drawn)</span>
+                      <strong title="How lucky you were in drawing tiles: tiles you actually drew each turn, rated 1–99 against random draws of the same size.">{stats.luckScore}</strong>
+                      <span title="Average move accuracy behind the Strategy score (0–100).">Accuracy</span>
+                      <strong>{stats.accuracy}</strong>
                       {isStatic ? (
                         <>
                           <span>Avg equity lost</span>
@@ -544,6 +611,17 @@ export function GameReview({ onClose }: GameReviewProps) {
                 );
               })}
             </div>
+            <details className="review-legend">
+              <summary>What the chess-style symbols mean</summary>
+              <div className="review-legend-grid">
+                {REVIEW_CLASS_ORDER.map(cls => (
+                  <span key={cls} className={`review-class-chip cls-${cls}`}>
+                    {REVIEW_CLASS_SYMBOLS[cls]} {REVIEW_CLASS_LABELS[cls]}
+                  </span>
+                ))}
+              </div>
+              <p>Symbols are chess annotations: <strong>!!</strong> brilliant, <strong>!</strong> great, <strong>★</strong> the engine’s best, <strong>✓</strong> strong, through to <strong>??</strong> blunder. Strategy and Luck are scored 1–99.</p>
+            </details>
             {isStatic ? (
               <div className="review-graph review-static-note">
                 <div className="review-graph-head">
@@ -555,7 +633,7 @@ export function GameReview({ onClose }: GameReviewProps) {
                 </p>
               </div>
             ) : (
-              <WinGraph timeline={review.timeline} selectedIndex={activeIndex} onSelect={selectIndex} />
+              <WinGraph timeline={review.timeline} selectedIndex={activeIndex} onSelect={selectIndex} playerNames={game.players.map(player => player.name)} />
             )}
           </section>
 
@@ -596,6 +674,27 @@ export function GameReview({ onClose }: GameReviewProps) {
                     </div>
                   );
                 })}
+              </div>
+            </section>
+          )}
+
+          {keyMoments.length > 0 && (
+            <section className="review-keymoments" aria-label="Key moments">
+              <h3>Key moments</h3>
+              <div className="review-keymoment-chips">
+                {keyMoments.map(moment => (
+                  <button
+                    key={moment.index}
+                    type="button"
+                    className={`review-keymoment-chip ${moment.index === activeIndex ? 'is-active' : ''}`}
+                    onClick={() => selectIndex(moment.index)}
+                  >
+                    <strong>{moment.label}</strong>
+                    <span>
+                      Turn {moment.turn.turnNumber} · {game.players[moment.turn.playerIndex]?.name} · {moment.turn.playedNotation || moment.turn.playedWord}
+                    </span>
+                  </button>
+                ))}
               </div>
             </section>
           )}
