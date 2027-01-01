@@ -12,6 +12,7 @@ import {
   saveReviewCache,
   type GameReviewData,
   type ReviewCandidate,
+  type ReviewClass,
   type ReviewTimelinePoint,
   type ReviewTurn,
 } from '../../analysis/gameReview';
@@ -148,6 +149,11 @@ export function GameReview({ onClose }: GameReviewProps) {
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [analyseOpen, setAnalyseOpen] = useState(false);
   const [tryMoveOpen, setTryMoveOpen] = useState(false);
+  const [moveFilter, setMoveFilter] = useState<{ playerIndex: number | null; cls: ReviewClass | null; action: 'pass' | 'exchange' | null }>({
+    playerIndex: null,
+    cls: null,
+    action: null,
+  });
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const cancelledRef = useRef(false);
 
@@ -207,6 +213,43 @@ export function GameReview({ onClose }: GameReviewProps) {
     const next = Math.max(0, Math.min(turns.length - 1, index));
     setSelectedIndex(next);
   }, [turns.length]);
+
+  const filteredTurns = useMemo(
+    () => turns
+      .map((turn, index) => ({ turn, index }))
+      .filter(({ turn }) =>
+        (moveFilter.playerIndex === null || turn.playerIndex === moveFilter.playerIndex) &&
+        (moveFilter.cls === null || turn.moveClass === moveFilter.cls) &&
+        (moveFilter.action === null || turn.action === moveFilter.action)),
+    [turns, moveFilter],
+  );
+
+  const filterActive = moveFilter.playerIndex !== null || moveFilter.cls !== null || moveFilter.action !== null;
+
+  const applyMoveFilter = useCallback((filter: typeof moveFilter) => {
+    setMoveFilter(filter);
+    if (filter.cls !== null || filter.action !== null) {
+      const first = turns.findIndex(turn =>
+        (filter.playerIndex === null || turn.playerIndex === filter.playerIndex) &&
+        (filter.cls === null || turn.moveClass === filter.cls) &&
+        (filter.action === null || turn.action === filter.action));
+      if (first >= 0) setSelectedIndex(first);
+    }
+  }, [turns]);
+
+  const toggleClassFilter = useCallback((playerIndex: number, cls: ReviewClass) => {
+    const isActive = moveFilter.playerIndex === playerIndex && moveFilter.cls === cls && moveFilter.action === null;
+    applyMoveFilter(isActive
+      ? { playerIndex: null, cls: null, action: null }
+      : { playerIndex, cls, action: null });
+  }, [applyMoveFilter, moveFilter]);
+
+  const toggleActionFilter = useCallback((playerIndex: number, action: 'pass' | 'exchange') => {
+    const isActive = moveFilter.playerIndex === playerIndex && moveFilter.action === action && moveFilter.cls === null;
+    applyMoveFilter(isActive
+      ? { playerIndex: null, cls: null, action: null }
+      : { playerIndex, cls: null, action });
+  }, [applyMoveFilter, moveFilter]);
 
   // Keyboard shortcuts: arrows step, up/down jump key moves, B toggles best move, Home/End.
   useEffect(() => {
@@ -309,6 +352,7 @@ export function GameReview({ onClose }: GameReviewProps) {
   );
 
   const bestCandidate = activeTurn?.candidates.find(candidate => candidate.key === activeTurn.bestKey);
+  const turnIsStatic = (activeTurn?.gradingBasis ?? review?.basis) === 'static';
   const staticGame = game.players.length !== 2;
   const progressPct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
@@ -423,13 +467,79 @@ export function GameReview({ onClose }: GameReviewProps) {
                         </>
                       )}
                     </div>
+                    {stats.gradedMoves > 0 && (
+                      <div className="review-class-bar" role="img" aria-label={`${player.name}: ${REVIEW_CLASS_ORDER.filter(cls => stats.classCounts[cls] > 0).map(cls => `${REVIEW_CLASS_LABELS[cls]} ${stats.classCounts[cls]}`).join(', ')}`}>
+                        {REVIEW_CLASS_ORDER.map(cls => {
+                          const count = stats.classCounts[cls];
+                          if (count === 0) return null;
+                          const pct = Math.round((count / stats.gradedMoves) * 100);
+                          const isActive = moveFilter.playerIndex === stats.playerIndex && moveFilter.cls === cls && moveFilter.action === null;
+                          return (
+                            <button
+                              key={cls}
+                              type="button"
+                              className={`review-class-seg cls-${cls} ${isActive ? 'is-active' : ''}`}
+                              style={{ width: `${pct}%` }}
+                              title={`${REVIEW_CLASS_LABELS[cls]}: ${count} (${pct}%) — filter moves`}
+                              aria-pressed={isActive}
+                              onClick={() => toggleClassFilter(stats.playerIndex, cls)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
                     <div className="review-class-chips">
-                      {REVIEW_CLASS_ORDER.filter(cls => stats.classCounts[cls] > 0).map(cls => (
-                        <span key={cls} className={`review-class-chip cls-${cls}`} title={REVIEW_CLASS_LABELS[cls]}>
-                          {REVIEW_CLASS_SYMBOLS[cls]} {stats.classCounts[cls]}
+                      {REVIEW_CLASS_ORDER.filter(cls => stats.classCounts[cls] > 0).map(cls => {
+                        const pct = stats.gradedMoves > 0 ? Math.round((stats.classCounts[cls] / stats.gradedMoves) * 100) : 0;
+                        const isActive = moveFilter.playerIndex === stats.playerIndex && moveFilter.cls === cls && moveFilter.action === null;
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            className={`review-class-chip cls-${cls} ${isActive ? 'is-active' : ''}`}
+                            title={`${REVIEW_CLASS_LABELS[cls]} moves by ${player.name} — ${pct}% of graded moves`}
+                            aria-pressed={isActive}
+                            onClick={() => toggleClassFilter(stats.playerIndex, cls)}
+                          >
+                            {REVIEW_CLASS_SYMBOLS[cls]} {stats.classCounts[cls]}
+                            <span className="review-class-pct">{pct}%</span>
+                          </button>
+                        );
+                      })}
+                      {stats.passCount > 0 && (
+                        <button
+                          type="button"
+                          className={`review-class-chip cls-none ${moveFilter.playerIndex === stats.playerIndex && moveFilter.action === 'pass' ? 'is-active' : ''}`}
+                          title={`Passes by ${player.name}`}
+                          aria-pressed={moveFilter.playerIndex === stats.playerIndex && moveFilter.action === 'pass'}
+                          onClick={() => toggleActionFilter(stats.playerIndex, 'pass')}
+                        >
+                          Pass {stats.passCount}
+                        </button>
+                      )}
+                      {stats.exchangeCount > 0 && (
+                        <button
+                          type="button"
+                          className={`review-class-chip cls-none ${moveFilter.playerIndex === stats.playerIndex && moveFilter.action === 'exchange' ? 'is-active' : ''}`}
+                          title={`Exchanges by ${player.name}`}
+                          aria-pressed={moveFilter.playerIndex === stats.playerIndex && moveFilter.action === 'exchange'}
+                          onClick={() => toggleActionFilter(stats.playerIndex, 'exchange')}
+                        >
+                          Exchange {stats.exchangeCount}
+                        </button>
+                      )}
+                      {stats.ungradedCount > 0 && (
+                        <span className="review-class-chip cls-none" title="Turns that could not be graded">
+                          Ungraded {stats.ungradedCount}
                         </span>
-                      ))}
+                      )}
                     </div>
+                    {stats.focusAreas.length > 0 && (
+                      <p className="review-focus">
+                        Focus:{' '}
+                        {stats.focusAreas.map(area => `${area.label} ×${area.count}`).join(' · ')}
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -505,16 +615,33 @@ export function GameReview({ onClose }: GameReviewProps) {
                   )}
                 </div>
 
+                {activeTurn.insight && (
+                  <div className="review-insight">
+                    <p className="review-insight-headline">{activeTurn.insight.headline}</p>
+                    <ul className="review-insight-factors">
+                      {activeTurn.insight.factors.map((factor, index) => (
+                        <li key={`${factor.kind}-${index}`} className={`tone-${factor.tone}`}>
+                          <strong>{factor.label}:</strong> {factor.detail}
+                        </li>
+                      ))}
+                    </ul>
+                    {activeTurn.insight.advice && (
+                      <p className="review-insight-advice">💡 {activeTurn.insight.advice}</p>
+                    )}
+                    {activeTurn.insight.engineNote && (
+                      <p className="review-insight-engine">{activeTurn.insight.engineNote}</p>
+                    )}
+                  </div>
+                )}
+
                 {activeTurn.ungraded ? (
                   <p className="review-turn-note">
-                    {activeTurn.error === 'Exchange' || activeTurn.error === 'Pass'
-                      ? 'Exchanges and passes are listed but not analyzed.'
-                      : activeTurn.error}
+                    {activeTurn.error ?? 'This turn could not be graded.'}
                   </p>
                 ) : (
                   <>
                     <div className="review-turn-stats">
-                      {isStatic ? (
+                      {turnIsStatic ? (
                         <>
                           <div><span>Equity lost</span><strong>{activeTurn.equityLoss.toFixed(1)}</strong></div>
                           <div><span>Best equity</span><strong>{bestCandidate ? bestCandidate.staticEquity.toFixed(1) : '—'}</strong></div>
@@ -530,12 +657,12 @@ export function GameReview({ onClose }: GameReviewProps) {
                         </>
                       )}
                     </div>
-                    {!isStatic && activeTurn.uncertain && (
+                    {!turnIsStatic && activeTurn.uncertain && (
                       <p className="review-turn-note">
                         (?) The win-chance loss is within the simulation's margin of error — treat it as a close call.
                       </p>
                     )}
-                    {activeTurn.reason && <p className="review-turn-reason">{activeTurn.reason}</p>}
+                    {activeTurn.reason && !activeTurn.insight && <p className="review-turn-reason">{activeTurn.reason}</p>}
                   </>
                 )}
 
@@ -561,13 +688,13 @@ export function GameReview({ onClose }: GameReviewProps) {
                 </div>
 
                 {sortedCandidates.length > 0 && (
-                  <div className={`review-candidates ${isStatic ? 'is-static' : ''}`}>
+                  <div className={`review-candidates ${turnIsStatic ? 'is-static' : ''}`}>
                     <div className="review-candidates-head">
                       <span>Move</span>
                       <span>Pts</span>
                       <span>Leave</span>
-                      {isStatic ? <span>Equity</span> : <span>Win%</span>}
-                      {!isStatic && <span>Iter</span>}
+                      {turnIsStatic ? <span>Equity</span> : <span>Win%</span>}
+                      {!turnIsStatic && <span>Iter</span>}
                     </div>
                     {sortedCandidates.map(candidate => (
                       <button
@@ -586,7 +713,7 @@ export function GameReview({ onClose }: GameReviewProps) {
                         </span>
                         <span>{candidate.score}</span>
                         <span>{candidate.leave || '—'}</span>
-                        {isStatic ? (
+                        {turnIsStatic ? (
                           <span>{candidate.staticEquity.toFixed(1)}</span>
                         ) : (
                           <>
@@ -600,7 +727,7 @@ export function GameReview({ onClose }: GameReviewProps) {
                       </button>
                     ))}
                     <p className="review-candidates-note">
-                      {isStatic
+                      {turnIsStatic
                         ? 'Hover or focus an alternative to preview it on the board. Equity combines points scored with the value of tiles kept.'
                         : 'Hover or focus an alternative to preview it on the board. Win% shows the simulated chance for the player to move; ± is the 95% margin of error.'}
                     </p>
@@ -614,8 +741,28 @@ export function GameReview({ onClose }: GameReviewProps) {
                 <h3>Moves</h3>
                 <span className="review-side-hint">← → step · ↑ ↓ key moves · B best</span>
               </div>
+              {filterActive && (
+                <div className="review-filter-bar">
+                  <span>
+                    Showing {filteredTurns.length} of {turns.length}
+                    {moveFilter.playerIndex !== null ? ` · ${game.players[moveFilter.playerIndex]?.name ?? ''}` : ''}
+                    {moveFilter.cls ? ` · ${REVIEW_CLASS_LABELS[moveFilter.cls]}` : ''}
+                    {moveFilter.action ? ` · ${moveFilter.action === 'pass' ? 'Passes' : 'Exchanges'}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary review-filter-clear"
+                    onClick={() => applyMoveFilter({ playerIndex: null, cls: null, action: null })}
+                  >
+                    Clear filter
+                  </button>
+                </div>
+              )}
               <div className="review-moves" role="list">
-                {turns.map((turn, index) => {
+                {filteredTurns.length === 0 && (
+                  <p className="review-turn-note">No moves match this filter.</p>
+                )}
+                {filteredTurns.map(({ turn, index }) => {
                   const player = game.players[turn.playerIndex];
                   const isActive = index === activeIndex;
                   return (
@@ -642,7 +789,7 @@ export function GameReview({ onClose }: GameReviewProps) {
                       <span className="review-move-loss">
                         {turn.ungraded
                           ? '—'
-                          : isStatic
+                          : (turn.gradingBasis ?? review.basis) === 'static'
                             ? `-${turn.equityLoss.toFixed(1)}`
                             : `${(turn.winLoss * 100).toFixed(1)}%${turn.uncertain ? ' (?)' : ''}`}
                       </span>

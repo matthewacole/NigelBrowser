@@ -5,7 +5,8 @@ import type { RecordedMove, GameState } from '../../types/GameState';
 import type { LastMoveInfo } from '../../utils/lastMove';
 import { PLAYER_COLORS, playerColor } from '../../utils/playerColors';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
-import { MoveLogEntries } from '../MoveLog/MoveLogEntries';
+import { MoveLogEntries, splitPlayedWords } from '../MoveLog/MoveLogEntries';
+import { WordDefinition } from '../Definitions/WordDefinition';
 import { MobileWinProbability } from '../WinProbability/WinProbabilityBar';
 
 interface ScoreBarProps {
@@ -96,19 +97,26 @@ function BagIcon() {
 
 function LastMoveTicker({ lastMove }: { lastMove: LastMoveInfo }) {
   const accent = playerColor(lastMove.playerIndex);
+  const words = lastMove.actionType === 'play' ? splitPlayedWords(lastMove.word) : [];
   return (
     <div
       className={`last-move-ticker ${lastMove.isComputer ? 'is-computer' : 'is-human'}`}
-      role="status"
-      aria-live="polite"
       style={{ ['--last-move-accent' as string]: accent }}
     >
+      {/* Screen-reader announcement kept separate from the interactive word buttons. */}
+      <span className="sr-only" role="status" aria-live="polite">{lastMove.summary}</span>
       <span className="last-move-dot" aria-hidden="true" />
       <span className="last-move-text">
         <strong className="last-move-player">{lastMove.playerName}</strong>{' '}
         {lastMove.actionType === 'play' ? (
           <>
-            played <strong className="last-move-word">{lastMove.word}</strong>{' '}
+            played{' '}
+            {words.map((word, index) => (
+              <span key={`${word}-${index}`} className="last-move-word-item">
+                {index > 0 && <span aria-hidden="true">, </span>}
+                <WordDefinition word={word} className="last-move-word" />
+              </span>
+            ))}{' '}
             <span className="last-move-score">+{lastMove.score}</span>
           </>
         ) : lastMove.actionType === 'exchange' ? (

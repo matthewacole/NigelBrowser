@@ -60,6 +60,35 @@ export const KEY_MOVE_CLASSES: ReviewClass[] = ['brilliant', 'great', 'inaccurac
  */
 export type ReviewBasis = 'simulation' | 'static';
 
+export type ReviewFactorKind = 'score' | 'leave' | 'bingo' | 'win' | 'board' | 'endgame' | 'rack';
+
+export interface ReviewFactor {
+  kind: ReviewFactorKind;
+  label: string;
+  detail: string;
+  tone: 'good' | 'bad' | 'neutral';
+}
+
+/** Plain-language explanation of a reviewed turn, derived from candidate deltas. */
+export interface ReviewInsight {
+  headline: string;
+  factors: ReviewFactor[];
+  /** Actionable "next time" guidance for human turns. */
+  advice?: string;
+  /** Why the engine liked its choice (computer turns) or preferred another move. */
+  engineNote?: string;
+}
+
+export const REVIEW_FACTOR_LABELS: Record<ReviewFactorKind, string> = {
+  score: 'Points',
+  leave: 'Leave',
+  bingo: 'Bingo',
+  win: 'Win chance',
+  board: 'Board',
+  endgame: 'Endgame',
+  rack: 'Rack',
+};
+
 export interface ReviewCell {
   row: number;
   col: number;
@@ -120,6 +149,9 @@ export interface ReviewTurn {
   reason?: string;
   ungraded?: boolean;
   error?: string;
+  insight?: ReviewInsight;
+  /** Basis actually used to grade this turn (passes/exchanges are graded statically). */
+  gradingBasis?: ReviewBasis;
 }
 
 export interface ReviewClassCounts {
@@ -135,9 +167,12 @@ export interface ReviewClassCounts {
 
 export interface ReviewPlayerStats {
   playerIndex: number;
-  /** Play moves that were actually graded. */
+  /** Moves (plays, passes and exchanges) that were actually graded. */
   gradedMoves: number;
   totalPlayMoves: number;
+  passCount: number;
+  exchangeCount: number;
+  ungradedCount: number;
   classCounts: ReviewClassCounts;
   /** Moves that matched the engine's top play (best/great/brilliant). */
   engineChoices: number;
@@ -147,6 +182,8 @@ export interface ReviewPlayerStats {
   totalEquityLoss: number;
   avgEquityLoss: number;
   accuracy: number;
+  /** Most frequent negative factors on costly moves, e.g. weak leaves. */
+  focusAreas: { kind: ReviewFactorKind; label: string; count: number }[];
 }
 
 export interface ReviewTimelinePoint {
@@ -170,12 +207,12 @@ export interface GameReviewData {
   settings: { topK: number; plies: number | null; maxMs: number };
 }
 
-export const REVIEW_VERSION = 2;
+export const REVIEW_VERSION = 3;
 const TOP_K = 3;
 const REVIEW_PLIES = 3;
 const REVIEW_MAX_MS = 1400;
 const REVIEW_ITERATIONS = 600;
-const CACHE_PREFIX = 'nigel_review_v2_';
+const CACHE_PREFIX = 'nigel_review_v3_';
 const STATIC_ACCURACY_MULTIPLIER = 4;
 
 function emptyClassCounts(): ReviewClassCounts {
@@ -454,6 +491,319 @@ function buildReason(best: ReviewCandidate, played: ReviewCandidate): string | u
   return parts.join(' ');
 }
 
+const VOWEL_SET = new Set(['A', 'E', 'I', 'O', 'U']);
+
+/** Human-readable problems with a leftover rack, from the leave model in ai/leave.ts. */
+function describeLeaveIssues(leave: string): string[] {
+  const letters = leave.toUpperCase().replace(/\s/g, '').split('').filter(Boolean);
+  if (letters.length === 0) return [];
+  const issues: string[] = [];
+  const counts = new Map<string, number>();
+  for (const letter of letters) counts.set(letter, (counts.get(letter) ?? 0) + 1);
+  const vowels = letters.filter(letter => VOWEL_SET.has(letter)).length;
+  const consonants = letters.filter(letter => letter !== '?' && !VOWEL_SET.has(letter)).length;
+  if (letters.includes('Q') && !letters.includes('U')) issues.push('Q without a U');
+  const hard = letters.filter(letter => 'JQXZ'.includes(letter));
+  if (hard.length > 0) issues.push(`hard tiles ${[...new Set(hard)].join('')}`);
+  const duplicates = [...counts.entries()].filter(([, count]) => count > 1).map(([letter]) => letter);
+  if (duplicates.length > 0) issues.push(`duplicated ${duplicates.join('')}`);
+  if (vowels === 0 && letters.length >= 2) issues.push('no vowels');
+  else if (vowels >= 4) issues.push('too many vowels');
+  if (consonants === 0 && letters.some(letter => letter !== '?')) issues.push('no consonants');
+  return issues;
+}
+
+function classHeadline(moveClass: ReviewClass, isComputer: boolean): string {
+  const who = isComputer ? 'Engine move' : 'Move';
+  switch (moveClass) {
+    case 'brilliant': return `${who} — brilliant: it wins by passing up points`;
+    case 'great': return `${who} — great: a clear step ahead of the alternatives`;
+    case 'best': return isComputer ? 'Engine move — its top choice' : 'Best move — the engine agrees';
+    case 'excellent': return 'Nearly perfect — only a whisker behind best';
+    case 'good': return 'Solid — a small amount given up';
+    case 'inaccuracy': return 'Inaccuracy — the cost is starting to show';
+    case 'mistake': return 'Mistake — real equity was given up';
+    case 'blunder': return 'Blunder — this one turned the position';
+  }
+}
+
+interface PlayInsightOptions {
+  isComputer: boolean;
+  snapshot?: MoveSnapshot;
+  uncertain?: boolean;
+}
+
+function buildPlayInsight(
+  played: ReviewCandidate,
+  best: ReviewCandidate,
+  moveClass: ReviewClass,
+  winLoss: number,
+  equityLoss: number,
+  spreadLoss: number,
+  opts: PlayInsightOptions,
+): ReviewInsight {
+  const isBest = played.key === best.key;
+  const factors: ReviewFactor[] = [];
+  const scoreDelta = best.score - played.score;
+  const leaveDelta = best.leaveValue - played.leaveValue;
+  const missedBingo = best.placements.length === 7 && played.placements.length < 7;
+
+  if (missedBingo) {
+    factors.push({
+      kind: 'bingo',
+      label: 'Missed bingo',
+      detail: `${best.word} (${best.notation}) used all 7 tiles for ${best.score} points.`,
+      tone: 'bad',
+    });
+  } else if (played.placements.length === 7) {
+    factors.push({
+      kind: 'bingo',
+      label: 'Bingo played',
+      detail: `${played.word} used all 7 tiles for ${played.score} points.`,
+      tone: 'good',
+    });
+  }
+
+  if (scoreDelta >= 8) {
+    factors.push({
+      kind: 'score',
+      label: 'Points left behind',
+      detail: `${best.notation} scores ${best.score} vs ${played.score} played (+${scoreDelta}).`,
+      tone: 'bad',
+    });
+  } else if (scoreDelta <= -8) {
+    factors.push({
+      kind: 'score',
+      label: 'Top-scoring play',
+      detail: `Played for ${played.score}, ${-scoreDelta} more than the engine's pick (${best.score}).`,
+      tone: 'good',
+    });
+  } else if (isBest) {
+    factors.push({
+      kind: 'score',
+      label: 'Points',
+      detail: `Scored ${played.score} — the engine's preferred balance of points and leave.`,
+      tone: 'neutral',
+    });
+  }
+
+  const leaveIssues = describeLeaveIssues(played.leave);
+  if (leaveDelta >= 2) {
+    factors.push({
+      kind: 'leave',
+      label: 'Weaker leave',
+      detail: `${best.notation} keeps ${best.leave || 'nothing'} (worth ~${best.leaveValue.toFixed(1)}) instead of ${played.leave || 'nothing'} (~${played.leaveValue.toFixed(1)})${leaveIssues.length ? ` — ${leaveIssues.join(', ')}` : ''}.`,
+      tone: 'bad',
+    });
+  } else if (isBest && played.leave) {
+    factors.push({
+      kind: 'leave',
+      label: 'Leave kept',
+      detail: `Keeps ${played.leave} (~${played.leaveValue.toFixed(1)}), a flexible rack to play from next turn.`,
+      tone: 'good',
+    });
+  } else if (leaveIssues.length > 0 && !isBest) {
+    factors.push({
+      kind: 'leave',
+      label: 'Rack left behind',
+      detail: `Leaves ${played.leave} — ${leaveIssues.join(', ')}.`,
+      tone: 'bad',
+    });
+  }
+
+  if (typeof played.win === 'number' && typeof best.win === 'number') {
+    if (isBest) {
+      factors.push({
+        kind: 'win',
+        label: 'Win chance',
+        detail: `Highest simulated win chance (${formatPctVal(played.win)})${spreadLoss > 0 ? '' : ''}, expected to outscore by ${Math.round(played.spread ?? played.equity ?? 0)}.`,
+        tone: 'good',
+      });
+    } else if (winLoss > 0.005) {
+      factors.push({
+        kind: 'win',
+        label: 'Win chance given up',
+        detail: `${formatPctVal(winLoss)}${opts.uncertain ? ' (within simulation margin — a close call)' : ''} versus ${best.notation}.`,
+        tone: winLoss >= 0.03 ? 'bad' : 'neutral',
+      });
+    }
+  } else if (equityLoss >= 2) {
+    factors.push({
+      kind: 'win',
+      label: 'Equity given up',
+      detail: `${equityLoss.toFixed(1)} points of score-plus-leave versus ${best.notation}.`,
+      tone: equityLoss >= 10 ? 'bad' : 'neutral',
+    });
+  }
+
+  if (opts.snapshot && opts.snapshot.bagCount === 0 && played.leave) {
+    factors.push({
+      kind: 'endgame',
+      label: 'Endgame',
+      detail: `With the bag empty, the leftover ${played.leave} will be deducted at face value if still in hand at the end.`,
+      tone: played.leaveValue < 0 ? 'bad' : 'neutral',
+    });
+  }
+
+  if (factors.length === 0) {
+    factors.push({
+      kind: 'score',
+      label: 'Engine comparison',
+      detail: isBest
+        ? 'The engine’s top-ranked move in this position.'
+        : `Engine preferred ${best.notation} for ${best.score}.`,
+      tone: isBest ? 'good' : 'neutral',
+    });
+  }
+
+  let advice: string | undefined;
+  if (!opts.isComputer && !isBest) {
+    if (missedBingo) {
+      advice = `Next time, scan for a 7-tile bingo before committing: ${best.word} was there for ${best.score}.`;
+    } else if (leaveDelta >= 2) {
+      advice = `Next time, compare leaves before points: ${best.notation} keeps ${best.leave || 'a clean rack'} instead of ${played.leave || 'nothing'}${leaveIssues.length ? ` (${leaveIssues.join(', ')})` : ''}.`;
+    } else if (scoreDelta >= 8) {
+      advice = `Next time, check the high-scoring premium plays first — ${best.notation} scores ${scoreDelta} more.`;
+    } else if (winLoss > 0.005) {
+      advice = `Next time, favour ${best.notation}: simulation gives it ${formatPctVal(winLoss)} more winning chances despite the headline score.`;
+    } else if (equityLoss >= 2) {
+      advice = `Next time, favour ${best.notation}: its score-plus-leave is worth ${equityLoss.toFixed(1)} more.`;
+    } else if (opts.snapshot?.bagCount === 0 && played.leave) {
+      advice = 'Next time in the endgame, play to shed low-value tiles — leftovers are deducted.';
+    }
+  }
+
+  let engineNote: string | undefined;
+  if (opts.isComputer) {
+    if (isBest) {
+      const basisText = typeof played.win === 'number'
+        ? `highest simulated win chance (${formatPctVal(played.win)})`
+        : `best score-plus-leave equity (${played.staticEquity.toFixed(1)})`;
+      engineNote = `Why the engine played it: ${basisText} with ${played.score} points${played.leave ? `, keeping ${played.leave}` : ''}.`;
+    } else {
+      const gapText = typeof played.win === 'number' && typeof best.win === 'number'
+        ? `${formatPctVal(Math.max(0, best.win - played.win))} of win chance`
+        : `${equityLoss.toFixed(1)} points of equity`;
+      const small = (typeof played.win === 'number' ? winLoss <= 0.03 : equityLoss <= 5);
+      engineNote = small
+        ? `This is close to the engine's top reconstruction (${best.notation}, ${gapText} ahead) — consistent with a near-best pick within this bot's skill band, not a forced optimum.`
+        : `The engine's top reconstruction was ${best.notation} (${gapText} ahead); this sits in a weaker quality band, as expected from this bot's skill profile choosing a solid rather than strongest move.`;
+    }
+  }
+
+  return { headline: classHeadline(moveClass, opts.isComputer), factors, advice, engineNote };
+}
+
+function formatPctVal(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function makeScorelessCandidate(
+  action: Extract<RecordedMove['action'], { type: 'exchange' | 'pass' }>,
+  snapshot: MoveSnapshot,
+): ReviewCandidate {
+  const rackLetters = snapshot.rack.map(letter => letter.toUpperCase());
+  const leaveValue = computeLeaveValue(rackLetters, snapshot.bagCount);
+  const isPass = action.type === 'pass';
+  return {
+    key: isPass ? 'pass' : 'exchange',
+    word: isPass ? 'Pass' : `Exchange ${action.tileCount}`,
+    notation: isPass ? 'Pass' : `Exchange ${action.tileCount}`,
+    row: -1,
+    col: -1,
+    horizontal: true,
+    score: 0,
+    leave: rackLetters.join(''),
+    leaveValue,
+    staticEquity: leaveValue,
+    isPlayed: true,
+    placements: [],
+  };
+}
+
+function buildScorelessInsight(
+  actionType: 'exchange' | 'pass',
+  played: ReviewCandidate,
+  best: ReviewCandidate,
+  moveClass: ReviewClass,
+  equityLoss: number,
+  snapshot: MoveSnapshot,
+  exchangedTiles: string[] | undefined,
+  isComputer: boolean,
+): ReviewInsight {
+  const factors: ReviewFactor[] = [];
+  const isBest = played.key === best.key;
+  const rackIssues = describeLeaveIssues(played.leave);
+
+  if (isBest) {
+    factors.push({
+      kind: 'score',
+      label: 'No stronger play',
+      detail: best.placements.length === 0 && best.key === played.key
+        ? 'No legal play beat doing nothing here — the ' + (actionType === 'pass' ? 'pass' : 'exchange') + ' was forced by the rack.'
+        : `Nothing on the board beat giving up the turn.`,
+      tone: 'good',
+    });
+  } else {
+    factors.push({
+      kind: 'score',
+      label: 'Play was available',
+      detail: `${best.notation} scored ${best.score} and kept ${best.leave || 'nothing'} — ${equityLoss.toFixed(1)} equity ahead of ${actionType === 'pass' ? 'passing' : 'exchanging'}.`,
+      tone: equityLoss >= 10 ? 'bad' : 'neutral',
+    });
+  }
+
+  if (rackIssues.length > 0) {
+    factors.push({
+      kind: 'rack',
+      label: 'Rack problems',
+      detail: `The rack (${played.leave}) had ${rackIssues.join(', ')}${actionType === 'exchange' ? ', which is exactly what an exchange is for' : ''}.`,
+      tone: actionType === 'exchange' ? 'neutral' : 'bad',
+    });
+  }
+
+  if (actionType === 'exchange' && exchangedTiles && exchangedTiles.length > 0) {
+    const kept = played.leave.split('').filter(letter => !exchangedTiles.includes(letter));
+    factors.push({
+      kind: 'rack',
+      label: 'Tiles exchanged',
+      detail: `Exchanged ${exchangedTiles.join('')}, keeping ${kept.join('') || 'nothing'}.`,
+      tone: 'neutral',
+    });
+  }
+
+  if (snapshot.bagCount === 0) {
+    factors.push({
+      kind: 'endgame',
+      label: 'Endgame',
+      detail: 'With the bag empty, turns spent not scoring are especially costly.',
+      tone: isBest ? 'neutral' : 'bad',
+    });
+  }
+
+  let advice: string | undefined;
+  if (!isComputer && !isBest) {
+    advice = actionType === 'pass'
+      ? `Next time, take the scoring play when one is available — ${best.notation} for ${best.score} was worth ${equityLoss.toFixed(1)} more than passing.`
+      : `Next time, weigh the exchange against the board: ${best.notation} for ${best.score} was worth ${equityLoss.toFixed(1)} more than swapping tiles.`;
+  }
+
+  let engineNote: string | undefined;
+  if (isComputer) {
+    engineNote = isBest
+      ? `Why the engine ${actionType === 'pass' ? 'passed' : 'exchanged'}: no legal play beat the ${actionType === 'pass' ? 'pass' : 'exchange'} in equity terms.`
+      : `The engine's top reconstruction was ${best.notation} (${equityLoss.toFixed(1)} equity ahead); this ${actionType} sits in a weaker quality band typical of this bot's skill profile.`;
+  }
+
+  const noun = actionType === 'pass' ? 'Pass' : 'Exchange';
+  return {
+    headline: isBest ? `${noun} was the right call` : `${noun} — ${classHeadline(moveClass, isComputer).toLowerCase()}`,
+    factors,
+    advice,
+    engineNote,
+  };
+}
+
 function classifyPlayed(
   candidates: ReviewCandidate[],
   playedKey: string,
@@ -664,7 +1014,79 @@ export async function runGameReview(
     const snapshot = move.snapshot;
 
     if (move.action.type !== 'play') {
-      turns.push(buildUngradedTurn(move, moveIndex, basis, move.action.type === 'exchange' ? 'Exchange' : 'Pass', snapshot));
+      // Passes and exchanges are graded on the decision itself: a synthetic
+      // do-nothing candidate (0 points, rack unchanged) ranked against the
+      // best static plays. Simulation reviews grade these statically.
+      if (!snapshot) {
+        turns.push(buildUngradedTurn(move, moveIndex, basis, 'Position snapshot unavailable for this move.'));
+        continue;
+      }
+      let scorelessCandidates: SolverCandidate[];
+      try {
+        scorelessCandidates = await solverManager.solveRows(snapshot.rows, snapshot.rack);
+      } catch (error) {
+        turns.push(buildUngradedTurn(move, moveIndex, basis, `Solver unavailable: ${error instanceof Error ? error.message : String(error)}`, snapshot));
+        continue;
+      }
+      const scorelessRanked = rankCandidates(scorelessCandidates, snapshot.rack, snapshot.bagCount);
+      const synthetic = makeScorelessCandidate(move.action, snapshot);
+      const candidates: ReviewCandidate[] = scorelessRanked.slice(0, TOP_K).map(row => {
+        const meta = metaFromCandidate(row.candidate, snapshot.rack, snapshot.bagCount, row.utility);
+        return {
+          key: placementsKey(meta.placements),
+          word: meta.word,
+          notation: formatNotation(meta.row, meta.col, meta.horizontal, meta.word),
+          row: meta.row,
+          col: meta.col,
+          horizontal: meta.horizontal,
+          score: meta.score,
+          leave: meta.leave,
+          leaveValue: meta.leaveValue,
+          staticEquity: meta.staticEquity,
+          isPlayed: false,
+          placements: meta.placements,
+        };
+      });
+      candidates.push(synthetic);
+      const graded = classifyStatic(candidates, synthetic.key);
+      if (!graded) {
+        turns.push(buildUngradedTurn(move, moveIndex, basis, 'Scoreless turn could not be compared with available plays.', snapshot, candidates));
+        continue;
+      }
+      const exchangedTiles = move.action.type === 'exchange' ? move.action.tiles : undefined;
+      turns.push({
+        moveIndex,
+        turnNumber: move.turnNumber,
+        playerIndex: move.playerIndex,
+        action: move.action.type,
+        basis,
+        playedWord: synthetic.word,
+        playedNotation: '',
+        playedScore: 0,
+        playedCells: [],
+        snapshot,
+        candidates,
+        bestKey: graded.best.key,
+        playedKey: synthetic.key,
+        winLoss: 0,
+        winLossMargin: 0,
+        spreadLoss: 0,
+        equityLoss: graded.equityLoss,
+        moveClass: graded.moveClass,
+        uncertain: false,
+        reason: graded.reason,
+        insight: buildScorelessInsight(
+          move.action.type,
+          synthetic,
+          graded.best,
+          graded.moveClass,
+          graded.equityLoss,
+          snapshot,
+          exchangedTiles,
+          game.players[move.playerIndex]?.type === 'computer',
+        ),
+        gradingBasis: 'static',
+      });
       continue;
     }
     if (!snapshot) {
@@ -752,6 +1174,15 @@ export async function runGameReview(
         moveClass: graded.moveClass,
         uncertain: false,
         reason: graded.reason,
+        insight: buildPlayInsight(
+          graded.played,
+          graded.best,
+          graded.moveClass,
+          0,
+          graded.equityLoss,
+          0,
+          { isComputer: game.players[move.playerIndex]?.type === 'computer', snapshot },
+        ),
       });
       options.onProgress?.(completed, playTurns.length, `Analyzed turn ${move.turnNumber}`);
       continue;
@@ -868,6 +1299,15 @@ export async function runGameReview(
       moveClass: graded.moveClass,
       uncertain: graded.uncertain,
       reason: graded.reason,
+      insight: buildPlayInsight(
+        graded.played,
+        graded.best,
+        graded.moveClass,
+        graded.winLoss,
+        equityLoss,
+        graded.spreadLoss,
+        { isComputer: game.players[move.playerIndex]?.type === 'computer', snapshot, uncertain: graded.uncertain },
+      ),
     });
     options.onProgress?.(completed, playTurns.length, `Analyzed turn ${move.turnNumber}`);
   }
@@ -877,15 +1317,24 @@ export async function runGameReview(
     const counts = emptyClassCounts();
     let gradedMoves = 0;
     let totalPlayMoves = 0;
+    let passCount = 0;
+    let exchangeCount = 0;
+    let ungradedCount = 0;
     let engineChoices = 0;
     let totalWinLoss = 0;
     let totalSpreadLoss = 0;
     let totalEquityLoss = 0;
     let accuracySum = 0;
+    const focusCount = new Map<ReviewFactorKind, number>();
     for (const turn of turns) {
-      if (turn.playerIndex !== playerIndex || turn.action !== 'play') continue;
-      totalPlayMoves++;
-      if (turn.ungraded || !turn.moveClass) continue;
+      if (turn.playerIndex !== playerIndex) continue;
+      if (turn.action === 'play') totalPlayMoves++;
+      else if (turn.action === 'pass') passCount++;
+      else if (turn.action === 'exchange') exchangeCount++;
+      if (turn.ungraded || !turn.moveClass) {
+        ungradedCount++;
+        continue;
+      }
       gradedMoves++;
       counts[turn.moveClass]++;
       if (turn.moveClass === 'best' || turn.moveClass === 'great' || turn.moveClass === 'brilliant') {
@@ -894,14 +1343,42 @@ export async function runGameReview(
       totalWinLoss += turn.winLoss;
       totalSpreadLoss += turn.spreadLoss;
       totalEquityLoss += turn.equityLoss;
-      accuracySum += basis === 'static'
+      accuracySum += (turn.gradingBasis ?? basis) === 'static'
         ? staticAccuracyFromLoss(turn.equityLoss)
         : Math.max(0, 100 - (turn.winLoss / 0.12) * 100);
+      const costly = turn.moveClass === 'inaccuracy' || turn.moveClass === 'mistake' || turn.moveClass === 'blunder';
+      if (costly && turn.insight) {
+        for (const factor of turn.insight.factors) {
+          if (factor.tone === 'bad') focusCount.set(factor.kind, (focusCount.get(factor.kind) ?? 0) + 1);
+        }
+      }
     }
+    const focusAreas = [...focusCount.entries()]
+      .filter(([, count]) => count >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([kind, count]) => ({
+        kind,
+        label: kind === 'leave'
+          ? 'weak leaves'
+          : kind === 'bingo'
+            ? 'missed bingos'
+            : kind === 'score'
+              ? 'points left behind'
+              : kind === 'endgame'
+                ? 'endgame turns'
+                : kind === 'rack'
+                  ? 'rack problems'
+                  : REVIEW_FACTOR_LABELS[kind].toLowerCase(),
+        count,
+      }));
     return {
       playerIndex,
       gradedMoves,
       totalPlayMoves,
+      passCount,
+      exchangeCount,
+      ungradedCount,
       classCounts: counts,
       engineChoices,
       totalWinLoss,
@@ -910,6 +1387,7 @@ export async function runGameReview(
       totalEquityLoss,
       avgEquityLoss: gradedMoves > 0 ? totalEquityLoss / gradedMoves : 0,
       accuracy: gradedMoves > 0 ? Math.round(accuracySum / gradedMoves) : 0,
+      focusAreas,
     };
   });
 

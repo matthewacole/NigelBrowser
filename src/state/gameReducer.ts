@@ -357,7 +357,7 @@ export function gameReducer(state: AppState, action: GameAction): AppState {
 
       newGame.moveHistory.push({
         playerIndex,
-        action: { type: 'exchange', tileCount: tiles.length },
+        action: { type: 'exchange', tileCount: tiles.length, tiles: tiles.map(t => t.letter.toUpperCase()) },
         scoreGained: 0,
         turnNumber: newGame.turnNumber,
         snapshot,

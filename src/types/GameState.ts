@@ -27,7 +27,7 @@ export type TurnActionRecord =
       /** Play direction, used to rebuild the Wolges play for game review. */
       direction?: 'horizontal' | 'vertical';
     }
-  | { type: 'exchange'; tileCount: number }
+  | { type: 'exchange'; tileCount: number; /** Letters exchanged (blank = '?'); absent in older saved games. */ tiles?: string[] }
   | { type: 'pass' };
 
 /** Pre-move position captured for the post-game review. */
