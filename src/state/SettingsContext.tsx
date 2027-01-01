@@ -8,8 +8,10 @@ export interface Settings {
   autoRecallOnInvalid: boolean;
   soundEnabled: boolean;
   moveFeedbackEnabled: boolean;
-  /** Mobile: zoom the board to 2× and centre on the latest move at the start of each human turn. */
+  /** Mobile: zoom the board contextually to the latest move at the start of each move. */
   cameraZoom: boolean;
+  /** Mobile: shake the device to shuffle the rack (falls back to the menu when unavailable). */
+  shakeToShuffle: boolean;
 }
 
 const defaultSettings: Settings = {
@@ -21,6 +23,7 @@ const defaultSettings: Settings = {
   soundEnabled: true,
   moveFeedbackEnabled: true,
   cameraZoom: true,
+  shakeToShuffle: true,
 };
 
 function loadSettings(): Settings {

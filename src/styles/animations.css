@@ -103,15 +103,30 @@
   100% { transform: translateY(110vh) rotate(720deg); opacity: 0; }
 }
 
-/* Tile placement animation */
+/* Tile placement animation: drops in from above with a soft settle. The
+   stagger delay is set inline per tile so word plays appear in order. */
 @keyframes tile-place {
-  0% { transform: scale(1.3); opacity: 0; }
-  50% { transform: scale(0.95); }
-  100% { transform: scale(1); opacity: 1; }
+  0% { transform: translateY(-14px) scale(1.16); opacity: 0; }
+  60% { transform: translateY(1px) scale(0.97); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
 }
 
 .tile.just-placed {
-  animation: tile-place 0.35s ease-out;
+  animation: tile-place 0.4s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile.just-placed {
+    animation: none;
+  }
+
+  .board-cell.last-move-computer .tile::after {
+    animation: none;
+  }
+
+  .move-row.new-entry {
+    animation: none;
+  }
 }
 
 /* Move log entry slide-in */

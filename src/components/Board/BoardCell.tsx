@@ -13,6 +13,9 @@ interface BoardCellProps {
   isTapTarget?: boolean;
   hintLetter?: string | null;
   isHookTarget?: boolean;
+  /** Persistent highlight for tiles placed by the most recent play. */
+  tileLastMove?: 'computer' | 'human' | null;
+  lastMoveColor?: string;
   onClick?: () => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onPointerEnter?: () => void;
@@ -48,6 +51,8 @@ export function BoardCell({
   isTapTarget,
   hintLetter,
   isHookTarget,
+  tileLastMove,
+  lastMoveColor,
   onClick,
   onPointerDown,
   onPointerEnter,
@@ -64,6 +69,7 @@ export function BoardCell({
   if (hasTile) className += ' occupied';
   if (hintLetter) className += ' hint-target';
   if (isHookTarget) className += ' hook-target';
+  if (tileLastMove) className += ` last-move last-move-${tileLastMove}`;
 
   const premiumLabel = !hasTile && bonus !== 'normal' && bonusDisplayText(bonus);
   const isPremium = !hasTile && bonus !== 'normal';
@@ -82,6 +88,7 @@ export function BoardCell({
         backgroundColor: bgColor,
         position: 'relative',
         borderRadius: isPremium ? 2 : 0,
+        ['--last-move-color' as string]: lastMoveColor,
       }}
       onClick={onClick}
       onPointerDown={onPointerDown}

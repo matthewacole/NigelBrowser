@@ -1,17 +1,27 @@
 import { useState, useRef, useEffect } from 'react';
 import type { Player } from '../../types/Player';
-import type { RecordedMove, GameState } from '../../types/GameState';
 import { playerSkillLabel } from '../../types/Player';
+import type { RecordedMove, GameState } from '../../types/GameState';
+import type { LastMoveInfo } from '../../utils/lastMove';
+import { PLAYER_COLORS, playerColor } from '../../utils/playerColors';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
 import { MoveLogEntries } from '../MoveLog/MoveLogEntries';
+import { MobileWinProbability } from '../WinProbability/WinProbabilityBar';
 
 interface ScoreBarProps {
   players: Player[];
   currentPlayerIndex: number;
-  turnNumber: number;
   moveHistory: RecordedMove[];
-  onSettingsClick: () => void;
   bagCount: number;
+  game: GameState;
+  lastMove: LastMoveInfo | null;
+  analysisEnabled: boolean;
+  shakeToShuffle?: boolean;
+  onSettingsClick: () => void;
+  onOpenBag: () => void;
+  onOpenAnalyzer: () => void;
+  onShuffle: () => void;
+  onForfeit: () => void;
 }
 
 function WaveLoader() {
@@ -31,12 +41,10 @@ function AnimatedScore({ score }: { score: number }) {
     const start = prevRef.current;
     const diff = score - start;
     if (diff === 0) { setDisplay(score); return; }
-    const duration = score >= 15 ? 1500 : 750;
-    const delay = 100;
+    const duration = score >= 15 ? 1200 : 650;
     const startTime = performance.now();
     function animate(now: number) {
-      const elapsed = now - startTime - delay;
-      if (elapsed <= 0) { setDisplay(start); frameRef.current = requestAnimationFrame(animate); return; }
+      const elapsed = now - startTime;
       const p = Math.min(elapsed / duration, 1);
       setDisplay(Math.round(start + diff * (1 - Math.pow(1 - p, 3))));
       if (p < 1) frameRef.current = requestAnimationFrame(animate);
@@ -57,14 +65,14 @@ function ComputerScore({ isThinking, score }: { isThinking: boolean; score: numb
       requestAnimationFrame(() => requestAnimationFrame(() => setPhase('entering')));
     } else if (!isThinking && (phase === 'overlay' || phase === 'entering')) {
       setPhase('exiting');
-      const timer = setTimeout(() => setPhase('score'), 500);
+      const timer = setTimeout(() => setPhase('score'), 360);
       return () => clearTimeout(timer);
     }
   }, [isThinking]);
 
   useEffect(() => {
     if (phase === 'entering') {
-      const timer = setTimeout(() => setPhase('overlay'), 500);
+      const timer = setTimeout(() => setPhase('overlay'), 360);
       return () => clearTimeout(timer);
     }
   }, [phase]);
@@ -77,78 +85,195 @@ function ComputerScore({ isThinking, score }: { isThinking: boolean; score: numb
   );
 }
 
-export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory, onSettingsClick, bagCount }: ScoreBarProps) {
-  const [showMoveLog, setShowMoveLog] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
+function BagIcon() {
+  return (
+    <svg className="bag-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5.5 8.5h13l1.2 11H4.3l1.2-11Z" />
+      <path d="M9 8.5V6.8a3 3 0 0 1 6 0v1.7" />
+    </svg>
+  );
+}
 
-  useEffect(() => {
-    if (!showMoveLog) return;
-    const handleClick = (e: MouseEvent) => {
-      const target = e.target as Element | null;
-      // Definitions are rendered in a portal, so clicks inside the popover
-      // must not be treated as an outside click that closes the move log.
-      if (target?.closest?.('[data-definition-popover]')) return;
-      // Taps on the score bar itself are handled by its onClick toggle;
-      // closing here too would immediately reopen on the following click.
-      if (barRef.current && target && barRef.current.contains(target)) return;
-      if (dropdownRef.current && !dropdownRef.current.contains(target as Node)) {
-        setShowMoveLog(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [showMoveLog]);
-
+function LastMoveTicker({ lastMove }: { lastMove: LastMoveInfo }) {
+  const accent = playerColor(lastMove.playerIndex);
   return (
     <div
-      className="score-bar"
-      ref={barRef}
-      role="button"
-      tabIndex={0}
-      aria-expanded={showMoveLog}
-      aria-label="Scores and move log"
-      onClick={() => setShowMoveLog(!showMoveLog)}
-      onKeyDown={e => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          setShowMoveLog(v => !v);
-        }
-      }}
+      className={`last-move-ticker ${lastMove.isComputer ? 'is-computer' : 'is-human'}`}
+      role="status"
+      aria-live="polite"
+      style={{ ['--last-move-accent' as string]: accent }}
     >
-      <div className="score-bar-players">
-        {players.map((player, idx) => (
-          <div
-            key={player.id}
-            className={`score-bar-player ${idx === currentPlayerIndex ? 'active' : ''}`}
-          >
-            <CharacterTile player={player} mini />
-            <span className="score-bar-name">
-              {player.name}
-              {player.type === 'computer' && (
-                <span className="score-bar-difficulty"> ({playerSkillLabel(player)})</span>
-              )}
-            </span>
-            <span className="score-bar-value">
-              {player.type === 'computer' ? (
-                <ComputerScore isThinking={idx === currentPlayerIndex} score={player.score} />
-              ) : (
-                <AnimatedScore score={player.score} />
-              )}
-            </span>
+      <span className="last-move-dot" aria-hidden="true" />
+      <span className="last-move-text">
+        <strong className="last-move-player">{lastMove.playerName}</strong>{' '}
+        {lastMove.actionType === 'play' ? (
+          <>
+            played <strong className="last-move-word">{lastMove.word}</strong>{' '}
+            <span className="last-move-score">+{lastMove.score}</span>
+          </>
+        ) : lastMove.actionType === 'exchange' ? (
+          <>exchanged tiles</>
+        ) : (
+          <>passed</>
+        )}
+      </span>
+    </div>
+  );
+}
+
+export function ScoreBar({
+  players,
+  currentPlayerIndex,
+  moveHistory,
+  bagCount,
+  game,
+  lastMove,
+  analysisEnabled,
+  shakeToShuffle,
+  onSettingsClick,
+  onOpenBag,
+  onOpenAnalyzer,
+  onShuffle,
+  onForfeit,
+}: ScoreBarProps) {
+  const [showMoveLog, setShowMoveLog] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const currentPlayer = players[currentPlayerIndex];
+  const isAIThinking = currentPlayer?.type === 'computer';
+  const bagClass = bagCount <= 7 ? 'critical' : bagCount <= 14 ? 'low' : '';
+
+  // Close open panels when tapping anywhere outside them (popovers rendered in
+  // a portal are ignored so word definitions stay usable inside the move log).
+  useEffect(() => {
+    if (!showMoveLog && !showMenu) return;
+    const handleOutside = (e: Event) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-definition-popover]')) return;
+      if (dropdownRef.current?.contains(target as Node)) return;
+      if (menuRef.current?.contains(target as Node)) return;
+      if (target?.closest?.('.score-pane')) return;
+      setShowMoveLog(false);
+      setShowMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showMoveLog, showMenu]);
+
+  const closePanels = () => {
+    setShowMoveLog(false);
+    setShowMenu(false);
+  };
+
+  const toggleMoveLog = () => {
+    setShowMenu(false);
+    setShowMoveLog(value => !value);
+  };
+
+  const toggleMenu = () => {
+    setShowMoveLog(false);
+    setShowMenu(value => !value);
+  };
+
+  return (
+    <div className="score-bar">
+      <div className="score-bar-top">
+        <div
+          className="score-pane"
+          role="button"
+          tabIndex={0}
+          aria-expanded={showMoveLog}
+          aria-label="Scores and move log"
+          title="Tap for the move log"
+          onClick={toggleMoveLog}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleMoveLog();
+            }
+          }}
+        >
+          <div className={`score-pane-players count-${Math.min(Math.max(players.length, 1), 4)}`}>
+            {players.map((player, idx) => {
+              const fullName = `${player.name}${player.type === 'computer' ? ` (${playerSkillLabel(player)})` : ''}`;
+              const isThinking = idx === currentPlayerIndex && player.type === 'computer';
+              return (
+                <div
+                  key={player.id}
+                  className={`score-pane-player ${idx === currentPlayerIndex ? 'active' : ''} ${isThinking ? 'is-thinking' : ''}`}
+                  style={{ ['--seat-color' as string]: PLAYER_COLORS[idx % PLAYER_COLORS.length] }}
+                >
+                  <CharacterTile player={player} mini />
+                  <span className="score-pane-name" title={fullName}>{player.name}</span>
+                  <span className="score-pane-score">
+                    {player.type === 'computer' ? (
+                      <ComputerScore isThinking={isThinking} score={player.score} />
+                    ) : (
+                      <AnimatedScore score={player.score} />
+                    )}
+                  </span>
+                </div>
+              );
+            })}
           </div>
-        ))}
+        </div>
+
+        <div className="score-pane-meta">
+          {analysisEnabled && (
+            <button
+              type="button"
+              className="score-pane-icon score-pane-analyzer"
+              disabled={isAIThinking}
+              onClick={() => { closePanels(); onOpenAnalyzer(); }}
+              aria-label="Open Analyzer"
+              title="Analyzer"
+            >
+              💡
+            </button>
+          )}
+          <button
+            type="button"
+            className={`bag-chip ${bagClass}`}
+            onClick={() => { closePanels(); onOpenBag(); }}
+            aria-label={`Tile bag: ${bagCount} tiles remaining. Open tile bag`}
+            title={`${bagCount} tiles left in the bag`}
+          >
+            <BagIcon />
+            <span className="bag-chip-label">Bag</span>
+            <span className="bag-chip-count">{bagCount}</span>
+          </button>
+          <button
+            type="button"
+            className="score-pane-icon score-bar-settings"
+            onClick={() => { closePanels(); onSettingsClick(); }}
+            aria-label="Settings"
+            title="Settings"
+          >
+            ⚙
+          </button>
+          <button
+            type="button"
+            className="score-pane-icon score-pane-more"
+            onClick={toggleMenu}
+            aria-label="More game actions"
+            aria-haspopup="menu"
+            aria-expanded={showMenu}
+            title="More actions"
+          >
+            ⋯
+          </button>
+        </div>
       </div>
-      <div className="score-bar-divider" />
-      <span className="score-bar-turn">Turn {turnNumber}</span>
-      <button
-        className="score-bar-settings"
-        onClick={(e) => { e.stopPropagation(); onSettingsClick(); }}
-        aria-label="Settings"
-      >
-        ⚙️
-      </button>
+
+      <MobileWinProbability game={game} />
+
+      {lastMove && <LastMoveTicker lastMove={lastMove} />}
 
       {showMoveLog && (
         <div
@@ -167,8 +292,45 @@ export function ScoreBar({ players, currentPlayerIndex, turnNumber, moveHistory,
             )}
           </div>
           <div className="score-bar-dropdown-tilebag">
-            Tile Bag: {bagCount} remaining
+            {bagCount} tile{bagCount === 1 ? '' : 's'} left in the bag
           </div>
+        </div>
+      )}
+
+      {showMenu && (
+        <div className="score-bar-menu" ref={menuRef} role="menu" aria-label="More game actions">
+          {analysisEnabled && (
+            <button
+              type="button"
+              role="menuitem"
+              className="score-bar-menu-item"
+              disabled={isAIThinking}
+              onClick={() => { closePanels(); onOpenAnalyzer(); }}
+            >
+              <span aria-hidden="true">💡</span> Analyzer
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="score-bar-menu-item"
+            disabled={isAIThinking}
+            onClick={() => { closePanels(); onShuffle(); }}
+          >
+            <span aria-hidden="true">🔀</span> Shuffle rack
+          </button>
+          {shakeToShuffle && (
+            <div className="score-bar-menu-hint">Tip: shake your phone to shuffle the rack.</div>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="score-bar-menu-item is-danger"
+            disabled={isAIThinking}
+            onClick={() => { closePanels(); onForfeit(); }}
+          >
+            <span aria-hidden="true">🏳️</span> Forfeit game
+          </button>
         </div>
       )}
     </div>

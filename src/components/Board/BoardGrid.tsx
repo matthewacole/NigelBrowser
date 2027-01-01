@@ -11,6 +11,16 @@ import { BlankPicker } from './BlankPicker';
 import { validatePlacement, calculateScore } from '../../engine/GameEngine';
 import { wordValidator } from '../../engine/WordValidator';
 import { useResponsive } from '../../hooks/useResponsive';
+import type { LastMoveInfo } from '../../utils/lastMove';
+import { playerColor } from '../../utils/playerColors';
+
+export interface BoardGridPreview {
+  valid: boolean;
+  error: string | null;
+  score: number | null;
+  words: { word: string; score: number }[] | null;
+  isBingo?: boolean;
+}
 
 interface BoardGridProps {
   board: BoardSquare[][];
@@ -18,8 +28,9 @@ interface BoardGridProps {
   rackTiles: TileType[];
   onRecallTiles: (tiles: { tile: TileType; row: number; col: number }[]) => void;
   onPlacedTilesChange?: (placedTileIds: string[]) => void;
+  onPreviewChange?: (preview: BoardGridPreview | null) => void;
+  onDraggingChange?: (dragging: boolean) => void;
   readOnly?: boolean;
-  aiStaggerMap?: Map<string, number>;
   sidebarWidth?: number;
   padding?: number;
   /** Tap-to-place hint/style mode; dragging works in every mode. */
@@ -30,14 +41,18 @@ interface BoardGridProps {
   hintCandidate?: SolverCandidate | null;
   /** Hook squares to subtly mark on the board. */
   hookSquares?: HookInfo[];
-  /** Enable the mobile 1×/2× zoom, pan and pinch viewport. */
+  /** Render the Play/Recall row under the board. Main games use one shared bar instead. */
+  showBoardActions?: boolean;
+  /** Enable the mobile continuous zoom, pan and pinch viewport. */
   zoomable?: boolean;
-  /** When true, a new `cameraKey` zooms to 2× centred on `focusCell`. */
+  /** When true, a new `cameraKey` flies the camera to `cameraCells`. */
   autoCamera?: boolean;
-  /** Changes once per human turn to trigger the automatic camera. */
+  /** Changes whenever a new move should draw the camera. */
   cameraKey?: string | number | null;
-  /** Preferred cell to centre on for auto-zoom / recentering. */
-  focusCell?: { row: number; col: number } | null;
+  /** Cells of the move to frame (bounding box plus margin). */
+  cameraCells?: { row: number; col: number }[] | null;
+  /** Most recent move, used for tile entrance animation and persistent highlights. */
+  lastMove?: LastMoveInfo | null;
 }
 
 export interface BoardGridHandle {
@@ -89,25 +104,37 @@ interface BlankPrompt {
   tile: TileType;
 }
 
-type ZoomLevel = 1 | 2;
-
 interface PanPoint {
   x: number;
   y: number;
 }
 
+interface CameraView {
+  /** 1 = whole board fits; up to MAX_ZOOM for close editing. */
+  scale: number;
+  /** Screen-space translation of the scaled board inside the viewport. */
+  pan: PanPoint;
+}
+
 interface PanGestureState {
   pointerId: number;
+  pointerType: string;
   startX: number;
   startY: number;
   startPan: PanPoint;
   active: boolean;
-  target: EventTarget | null;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  vx: number;
+  vy: number;
 }
 
 interface PinchState {
   startDistance: number;
-  /** Grid-space point (in 1× board pixels) that stays under the pinch midpoint. */
+  startScale: number;
+  startPan: PanPoint;
+  /** Content-space point (unscaled board pixels) under the initial pinch midpoint. */
   anchor: PanPoint;
 }
 
@@ -116,34 +143,65 @@ interface TapCandidate {
   startX: number;
   startY: number;
   time: number;
+  cell: { row: number; col: number } | null;
+}
+
+interface EnteringMove {
+  key: string;
+  delays: Map<string, number>;
 }
 
 const DRAG_THRESHOLD_MOUSE = 5;
 const DRAG_THRESHOLD_TOUCH = 8;
 const PAN_THRESHOLD_MOUSE = 5;
 const PAN_THRESHOLD_TOUCH = 7;
-const PINCH_OUT_SCALE = 1.3;
-const PINCH_IN_SCALE = 0.75;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 2.25;
+const ZOOMED_EPSILON = 1.012;
+const CAMERA_DURATION_MS = 380;
+const PINCH_SNAP_IN = 1.12;
+const PINCH_SNAP_HIGH = 1.8;
+/** Extra cells visible around the latest move when the camera frames it. */
+const CAMERA_MARGIN_CELLS = 1.75;
 const DEFAULT_FOCUS: { row: number; col: number } = { row: 7, col: 7 };
+const IDLE_CAMERA: CameraView = { scale: 1, pan: { x: 0, y: 0 } };
 
 function isPrimaryButton(e: React.PointerEvent): boolean {
   return e.pointerType !== 'mouse' || e.button === 0;
 }
 
-function clampPan(pan: PanPoint, zoom: ZoomLevel, viewportSize: number): PanPoint {
-  if (zoom <= 1 || viewportSize <= 0) return { x: 0, y: 0 };
-  const min = viewportSize - viewportSize * zoom;
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Clamp pan so the scaled board always covers the viewport. At the fit scale
+ * the board exactly fills the viewport, so pan is always zero.
+ */
+function clampPan(pan: PanPoint, scale: number, viewportSize: number): PanPoint {
+  if (scale <= 1 || viewportSize <= 0) return { x: 0, y: 0 };
+  const min = viewportSize - viewportSize * scale;
   return {
-    x: Math.min(0, Math.max(min, pan.x)),
-    y: Math.min(0, Math.max(min, pan.y)),
+    x: clampNumber(pan.x, min, 0),
+    y: clampNumber(pan.y, min, 0),
   };
 }
 
+function clampCamera(view: CameraView, viewportSize: number): CameraView {
+  const scale = clampNumber(view.scale, MIN_ZOOM, MAX_ZOOM);
+  return { scale, pan: clampPan(view.pan, scale, viewportSize) };
+}
+
 export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function BoardGrid({
-  board, onCommitMove, rackTiles, onRecallTiles, readOnly, onPlacedTilesChange, aiStaggerMap,
+  board, onCommitMove, rackTiles, onRecallTiles, readOnly, onPlacedTilesChange, onPreviewChange, onDraggingChange,
   sidebarWidth = 0, padding = 32, touchMode, selectedTileId = null, onSelectRackTile,
   hintCandidate = null, hookSquares,
-  zoomable = false, autoCamera = false, cameraKey = null, focusCell = null,
+  showBoardActions = true,
+  zoomable = false, autoCamera = false, cameraKey = null, cameraCells = null, lastMove = null,
 }, ref) {
   const responsive = useResponsive();
   const effectiveTouch = touchMode ?? responsive.isTouchDevice;
@@ -154,26 +212,33 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   const [justPlacedIds, setJustPlacedIds] = useState<Set<string>>(new Set());
   const [dropFlash, setDropFlash] = useState<{ row: number; col: number; success: boolean } | null>(null);
   const [blankPrompt, setBlankPrompt] = useState<BlankPrompt | null>(null);
+  const [enteringMove, setEnteringMove] = useState<EnteringMove | null>(null);
 
-  // Mobile viewport state: 1× = whole board, 2× = zoomed and pannable.
-  const [zoom, setZoom] = useState<ZoomLevel>(1);
-  const [pan, setPan] = useState<PanPoint>({ x: 0, y: 0 });
+  // Continuous mobile camera: a GPU transform (scale + pan) on the board
+  // layer. Direct DOM updates during animations/gestures keep 60fps without
+  // re-rendering 225 cells every frame; React state only tracks the zoomed
+  // flag, animation class and panning cursor.
+  const [zoomedUi, setZoomedUi] = useState(false);
+  const [cameraAnimating, setCameraAnimating] = useState(false);
   const [panningViewport, setPanningViewport] = useState(false);
-  const zoomRef = useRef<ZoomLevel>(1);
-  const panRef = useRef<PanPoint>({ x: 0, y: 0 });
+  const cameraRef = useRef<CameraView>(IDLE_CAMERA);
+  const cameraAnimRef = useRef<number | null>(null);
+  const inertiaRafRef = useRef<number | null>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pointersRef = useRef<Map<number, PanPoint>>(new Map());
   const panGestureRef = useRef<PanGestureState | null>(null);
   const pinchRef = useRef<PinchState | null>(null);
   const tapCandidateRef = useRef<TapCandidate | null>(null);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
-  const lastFocusRef = useRef<{ row: number; col: number }>(DEFAULT_FOCUS);
-  const focusCellRef = useRef<{ row: number; col: number } | null>(focusCell);
+  const cameraCellsRef = useRef<{ row: number; col: number }[] | null>(cameraCells);
+  const lastCameraCellsRef = useRef<{ row: number; col: number }[] | null>(cameraCells);
   const appliedCameraKeyRef = useRef<string | number | null>(null);
   const toggleZoomRef = useRef<() => void>(() => {});
-  focusCellRef.current = focusCell;
-  zoomRef.current = zoom;
-  panRef.current = pan;
+  cameraCellsRef.current = cameraCells;
+  if (cameraCells && cameraCells.length > 0) {
+    lastCameraCellsRef.current = cameraCells;
+  }
 
   const calcCellSize = useCallback(() => {
     return getBoardSquareSize(window.innerWidth, sidebarWidth, padding);
@@ -189,9 +254,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   const blankPromptRef = useRef<BlankPrompt | null>(null);
   blankPromptRef.current = blankPrompt;
 
-  const zoomedCellSize = cellSize * zoom;
   const boardPx = cellSize * BOARD_SIZE;
-  const zoomedBoardPx = zoomedCellSize * BOARD_SIZE;
 
   useEffect(() => {
     const handleResize = () => {
@@ -212,10 +275,41 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   }, [placedTiles, onPlacedTilesChange]);
 
   useEffect(() => {
+    onDraggingChange?.(drag.active && drag.moved);
+  }, [drag.active, drag.moved, onDraggingChange]);
+
+  useEffect(() => {
     return () => {
       if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
     };
   }, []);
+
+  // Animate each newly committed play once. Tiles enter in placement order
+  // with a short stagger; the very first render of a resumed game keeps its
+  // persistent highlight but does not replay an old animation.
+  const lastMoveKey = lastMove?.key ?? null;
+  const seenLastMoveKeyRef = useRef<string | null>(lastMoveKey);
+  useEffect(() => {
+    if (!lastMoveKey || lastMove?.actionType !== 'play' || !lastMove.placements.length) {
+      setEnteringMove(null);
+      return;
+    }
+    if (seenLastMoveKeyRef.current === lastMoveKey) return;
+    seenLastMoveKeyRef.current = lastMoveKey;
+    const delays = new Map<string, number>();
+    lastMove.placements.forEach((p, index) => {
+      const key = `${p.row},${p.col}`;
+      if (!delays.has(key)) delays.set(key, index * 0.085);
+    });
+    setEnteringMove({ key: lastMoveKey, delays });
+    const totalMs = Math.max(0, delays.size - 1) * 85 + 520;
+    const timer = window.setTimeout(() => {
+      setEnteringMove(prev => (prev?.key === lastMoveKey ? null : prev));
+    }, totalMs);
+    return () => window.clearTimeout(timer);
+    // The key changes once per committed move; placements are stable for that key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMoveKey]);
 
   const commitPlaced = useCallback((next: Map<string, { tile: TileType; row: number; col: number }>) => {
     placedRef.current = next;
@@ -264,9 +358,9 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     timer = window.setTimeout(cleanup, 250);
   }, []);
 
-  // Viewport-space helpers for the mobile zoom/pan layer. The board is drawn
-  // at `cellSize * zoom` pixels inside a `cellSize * 15` viewport, shifted by
-  // `pan` (negative values move the enlarged board up/left).
+  // Viewport-space helpers for the mobile camera layer. The board renders at
+  // its base cell size inside a square viewport; the layer is translated by
+  // `pan` and then scaled, so a content point `p` maps to `pan + p * scale`.
   const getViewportMetrics = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) return null;
@@ -278,95 +372,225 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     };
   }, []);
 
-  const getBoardCell = useCallback((clientX: number, clientY: number, panOverride?: PanPoint, zoomOverride?: ZoomLevel): { row: number; col: number } | null => {
+  const applyCameraToDom = useCallback((view: CameraView) => {
+    const layer = layerRef.current;
+    if (layer) {
+      layer.style.transform = `translate3d(${view.pan.x}px, ${view.pan.y}px, 0) scale(${view.scale})`;
+    }
+  }, []);
+
+  const setCamera = useCallback((view: CameraView) => {
+    const prev = cameraRef.current;
+    if (prev.scale === view.scale && prev.pan.x === view.pan.x && prev.pan.y === view.pan.y) return;
+    cameraRef.current = view;
+    applyCameraToDom(view);
+    const zoomed = view.scale > ZOOMED_EPSILON;
+    setZoomedUi(previous => (previous === zoomed ? previous : zoomed));
+  }, [applyCameraToDom]);
+
+  const stopCameraMotion = useCallback(() => {
+    if (cameraAnimRef.current !== null) {
+      cancelAnimationFrame(cameraAnimRef.current);
+      cameraAnimRef.current = null;
+    }
+    if (inertiaRafRef.current !== null) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+    setCameraAnimating(false);
+  }, []);
+
+  const animateCamera = useCallback((target: CameraView, duration = CAMERA_DURATION_MS) => {
+    stopCameraMotion();
+    const metrics = getViewportMetrics();
+    const destination = metrics ? clampCamera(target, metrics.size) : target;
+    const start = cameraRef.current;
+    const same = (
+      Math.abs(destination.scale - start.scale) < 0.0005 &&
+      Math.abs(destination.pan.x - start.pan.x) < 1 &&
+      Math.abs(destination.pan.y - start.pan.y) < 1
+    );
+    if (same) {
+      setCamera(destination);
+      return;
+    }
+    if (prefersReducedMotion() || duration <= 0) {
+      setCamera(destination);
+      return;
+    }
+    const startedAt = performance.now();
+    setCameraAnimating(true);
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startedAt) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      if (t < 1) {
+        setCamera({
+          scale: start.scale + (destination.scale - start.scale) * eased,
+          pan: {
+            x: start.pan.x + (destination.pan.x - start.pan.x) * eased,
+            y: start.pan.y + (destination.pan.y - start.pan.y) * eased,
+          },
+        });
+        cameraAnimRef.current = requestAnimationFrame(step);
+      } else {
+        cameraAnimRef.current = null;
+        setCamera(destination);
+        setCameraAnimating(false);
+      }
+    };
+    cameraAnimRef.current = requestAnimationFrame(step);
+  }, [getViewportMetrics, setCamera, stopCameraMotion]);
+
+  const getBoardCell = useCallback((clientX: number, clientY: number, viewOverride?: CameraView): { row: number; col: number } | null => {
     const metrics = getViewportMetrics();
     if (!metrics || metrics.size <= 0) return null;
-    const z = zoomOverride ?? zoomRef.current;
-    const p = panOverride ?? panRef.current;
-    const cell = (metrics.size * z) / BOARD_SIZE;
-    const x = clientX - metrics.left - p.x;
-    const y = clientY - metrics.top - p.y;
-    const boardSize = cell * BOARD_SIZE;
-    if (x < 0 || y < 0 || x >= boardSize || y >= boardSize) return null;
+    const view = viewOverride ?? cameraRef.current;
+    const cell = metrics.size / BOARD_SIZE;
+    const x = (clientX - metrics.left - view.pan.x) / view.scale;
+    const y = (clientY - metrics.top - view.pan.y) / view.scale;
+    if (x < 0 || y < 0 || x >= metrics.size || y >= metrics.size) return null;
     const col = Math.floor(x / cell);
     const row = Math.floor(y / cell);
     if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return null;
     return { row, col };
   }, [getViewportMetrics]);
 
-  const setView = useCallback((nextZoom: ZoomLevel, nextPan: PanPoint) => {
-    zoomRef.current = nextZoom;
-    panRef.current = nextPan;
-    setZoom(nextZoom);
-    setPan(nextPan);
-  }, []);
-
-  const zoomTo = useCallback((target: ZoomLevel, focus?: { row: number; col: number } | null) => {
-    if (!zoomable || target === 1) {
-      setView(1, { x: 0, y: 0 });
-      return;
+  // Contextual fit: frame the latest move's bounding box with a comfortable
+  // margin of neighbouring squares. Returns the scale and the board-space
+  // centre of that box.
+  const getContextFit = useCallback((cells?: { row: number; col: number }[] | null) => {
+    const size = getViewportMetrics()?.size || cellSize * BOARD_SIZE;
+    const cell = size / BOARD_SIZE;
+    const points = cells && cells.length > 0 ? cells : [DEFAULT_FOCUS];
+    let minRow = BOARD_SIZE - 1;
+    let maxRow = 0;
+    let minCol = BOARD_SIZE - 1;
+    let maxCol = 0;
+    for (const point of points) {
+      minRow = Math.min(minRow, point.row);
+      maxRow = Math.max(maxRow, point.row);
+      minCol = Math.min(minCol, point.col);
+      maxCol = Math.max(maxCol, point.col);
     }
+    const neededCols = (maxCol - minCol + 1) + CAMERA_MARGIN_CELLS * 2;
+    const neededRows = (maxRow - minRow + 1) + CAMERA_MARGIN_CELLS * 2;
+    const scale = size > 0
+      ? clampNumber(Math.min(size / (cell * neededCols), size / (cell * neededRows)), MIN_ZOOM, MAX_ZOOM)
+      : 1;
+    return {
+      scale,
+      center: {
+        x: ((minCol + maxCol + 1) / 2) * cell,
+        y: ((minRow + maxRow + 1) / 2) * cell,
+      },
+    };
+  }, [cellSize, getViewportMetrics]);
+
+  const getCameraForCells = useCallback((cells?: { row: number; col: number }[] | null): CameraView => {
+    const size = getViewportMetrics()?.size || cellSize * BOARD_SIZE;
+    if (size <= 0) return IDLE_CAMERA;
+    const { scale, center } = getContextFit(cells);
+    return {
+      scale,
+      pan: clampPan({ x: size / 2 - center.x * scale, y: size / 2 - center.y * scale }, scale, size),
+    };
+  }, [cellSize, getContextFit, getViewportMetrics]);
+
+  const cameraForScaleAtContent = useCallback((targetScale: number, contentPoint: PanPoint): CameraView => {
+    const size = getViewportMetrics()?.size || cellSize * BOARD_SIZE;
+    if (size <= 0) return IDLE_CAMERA;
+    const scale = clampNumber(targetScale, MIN_ZOOM, MAX_ZOOM);
+    return {
+      scale,
+      pan: clampPan({ x: size / 2 - contentPoint.x * scale, y: size / 2 - contentPoint.y * scale }, scale, size),
+    };
+  }, [cellSize, getViewportMetrics]);
+
+  // On finger release a pinch settles onto one of three discrete states:
+  // whole board (1×), the contextual fit scale, or 2× focused/zoomed. The
+  // viewport centre is preserved so the board never jumps to a different area.
+  const settlePinch = useCallback(() => {
     const metrics = getViewportMetrics();
-    const size = metrics?.size || cellSize * BOARD_SIZE;
-    if (size <= 0) return;
-    const cell = (size / BOARD_SIZE) * target;
-    const targetCell = focus ?? lastFocusRef.current ?? DEFAULT_FOCUS;
-    lastFocusRef.current = targetCell;
-    const gx = (targetCell.col + 0.5) * cell;
-    const gy = (targetCell.row + 0.5) * cell;
-    const nextPan = clampPan({ x: size / 2 - gx, y: size / 2 - gy }, target, size);
-    setView(target, nextPan);
-  }, [zoomable, cellSize, getViewportMetrics, setView]);
+    if (!metrics) return;
+    const current = cameraRef.current;
+    const centerContent = {
+      x: (metrics.size / 2 - current.pan.x) / current.scale,
+      y: (metrics.size / 2 - current.pan.y) / current.scale,
+    };
+    if (current.scale <= PINCH_SNAP_IN) {
+      animateCamera(IDLE_CAMERA, 260);
+    } else if (current.scale >= PINCH_SNAP_HIGH) {
+      animateCamera(cameraForScaleAtContent(2, centerContent), 260);
+    } else {
+      const fit = getContextFit(lastCameraCellsRef.current);
+      animateCamera(cameraForScaleAtContent(fit.scale, centerContent), 280);
+    }
+  }, [animateCamera, cameraForScaleAtContent, getContextFit, getViewportMetrics]);
 
   const toggleZoom = useCallback(() => {
     if (!zoomable) return;
-    if (zoomRef.current > 1) {
-      setView(1, { x: 0, y: 0 });
+    if (cameraRef.current.scale > ZOOMED_EPSILON) {
+      animateCamera(IDLE_CAMERA, 300);
       return;
     }
-    zoomTo(2, focusCellRef.current ?? lastFocusRef.current);
-  }, [zoomable, setView, zoomTo]);
+    const cells = lastCameraCellsRef.current?.length ? lastCameraCellsRef.current : [DEFAULT_FOCUS];
+    animateCamera(getCameraForCells(cells), CAMERA_DURATION_MS);
+  }, [zoomable, animateCamera, getCameraForCells]);
   toggleZoomRef.current = toggleZoom;
 
   const recenterBoard = useCallback(() => {
     if (!zoomable) return;
-    zoomTo(2, focusCellRef.current ?? lastFocusRef.current);
-  }, [zoomable, zoomTo]);
+    const cells = lastCameraCellsRef.current?.length ? lastCameraCellsRef.current : [DEFAULT_FOCUS];
+    animateCamera(getCameraForCells(cells), 320);
+  }, [zoomable, animateCamera, getCameraForCells]);
 
-  // Keep the viewport state consistent when resizing or leaving zoomable mode.
+  // Keep the camera consistent when resizing, leaving zoomable mode, or
+  // switching between the mobile and desktop layouts.
   useEffect(() => {
     if (!zoomable) {
-      if (zoomRef.current !== 1 || panRef.current.x !== 0 || panRef.current.y !== 0) {
-        setView(1, { x: 0, y: 0 });
-      }
+      stopCameraMotion();
+      cameraRef.current = IDLE_CAMERA;
+      applyCameraToDom(IDLE_CAMERA);
+      setZoomedUi(false);
       pointersRef.current.clear();
       panGestureRef.current = null;
       pinchRef.current = null;
       tapCandidateRef.current = null;
+      lastTapRef.current = null;
       setPanningViewport(false);
       return;
     }
-    if (zoomRef.current > 1) {
-      const metrics = getViewportMetrics();
-      if (!metrics) return;
-      const clamped = clampPan(panRef.current, zoomRef.current, metrics.size);
-      if (clamped.x !== panRef.current.x || clamped.y !== panRef.current.y) {
-        setView(zoomRef.current, clamped);
-      }
+    const metrics = getViewportMetrics();
+    if (!metrics) return;
+    const clamped = clampCamera(cameraRef.current, metrics.size);
+    if (
+      Math.abs(clamped.scale - cameraRef.current.scale) > 0.0005 ||
+      Math.abs(clamped.pan.x - cameraRef.current.pan.x) > 0.5 ||
+      Math.abs(clamped.pan.y - cameraRef.current.pan.y) > 0.5
+    ) {
+      setCamera(clamped);
     }
-  }, [zoomable, cellSize, getViewportMetrics, setView]);
+  }, [zoomable, cellSize, getViewportMetrics, setCamera, applyCameraToDom, stopCameraMotion]);
 
-  // Automatic camera: each new human-turn key snaps to 2× around the latest
-  // move. Manual zoom changes during the turn are left alone until the next key.
+  useEffect(() => {
+    return () => {
+      if (cameraAnimRef.current !== null) cancelAnimationFrame(cameraAnimRef.current);
+      if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
+    };
+  }, []);
+
+  // Automatic camera: every new play (human or computer) flies to the tile
+  // bounding box. Manual pinch/pan/zoom changes are respected until the next
+  // move key changes.
   useEffect(() => {
     if (!zoomable || !autoCamera) return;
     if (cameraKey === null || cameraKey === undefined) return;
     if (appliedCameraKeyRef.current === cameraKey) return;
     appliedCameraKeyRef.current = cameraKey;
-    const target = focusCell ?? lastFocusRef.current;
-    lastFocusRef.current = target;
-    zoomTo(2, target);
-  }, [zoomable, autoCamera, cameraKey, focusCell, zoomTo]);
+    const cells = cameraCellsRef.current?.length ? cameraCellsRef.current : [DEFAULT_FOCUS];
+    lastCameraCellsRef.current = cells;
+    animateCamera(getCameraForCells(cells), 440);
+  }, [zoomable, autoCamera, cameraKey, animateCamera, getCameraForCells]);
 
   const releaseCapture = useCallback(() => {
     const el = captureRef.current as (Element & { releasePointerCapture?: (id: number) => void }) | null;
@@ -398,6 +622,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     e: React.PointerEvent
   ) => {
     if (readOnly || blankPromptRef.current || !isPrimaryButton(e)) return;
+    stopCameraMotion();
     const cell = getBoardCell(e.clientX, e.clientY);
     const base: DragState = {
       active: false,
@@ -433,7 +658,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       pendingRef.current = base;
     }
     setPointerActive(true);
-  }, [readOnly, getBoardCell]);
+  }, [readOnly, getBoardCell, stopCameraMotion]);
 
   const handleRackPointerDown = useCallback((tile: TileType, e: React.PointerEvent) => {
     beginPointer(tile, true, -1, -1, e);
@@ -588,15 +813,20 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     };
   }, [pointerActive, getBoardCell, handleDrop, releaseCapture, suppressNextClick, cancelTileDrag]);
 
-  // Edge auto-pan: while dragging a tile at 2×, holding it near an edge of the
-  // viewport scrolls the board so cells outside the current view are reachable.
+  // Edge auto-pan: while dragging a tile while zoomed, holding it near a
+  // viewport edge scrolls the board so off-screen squares stay reachable.
   useEffect(() => {
-    if (!zoomable || zoom <= 1 || !drag.active || !drag.moved) return;
+    if (!zoomable || !zoomedUi || !drag.active || !drag.moved) return;
     let raf = 0;
     const tick = () => {
       const d = dragRef.current;
       const metrics = getViewportMetrics();
       if (!d.active || !d.moved || !metrics) return;
+      const view = cameraRef.current;
+      if (view.scale <= ZOOMED_EPSILON) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       const right = metrics.left + metrics.size;
       const bottom = metrics.top + metrics.size;
       if (d.screenX < metrics.left || d.screenX > right || d.screenY < metrics.top || d.screenY > bottom) {
@@ -604,7 +834,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         return;
       }
       const zone = Math.min(64, Math.max(36, metrics.size * 0.16));
-      const speed = Math.min(10, Math.max(5, metrics.size * 0.024));
+      const speed = Math.min(11, Math.max(6, metrics.size * 0.028));
       let dx = 0;
       let dy = 0;
       if (d.screenX < metrics.left + zone) dx = speed;
@@ -612,11 +842,11 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       if (d.screenY < metrics.top + zone) dy = speed;
       else if (d.screenY > bottom - zone) dy = -speed;
       if (dx !== 0 || dy !== 0) {
-        const current = panRef.current;
-        const next = clampPan({ x: current.x + dx, y: current.y + dy }, 2, metrics.size);
-        if (next.x !== current.x || next.y !== current.y) {
-          setView(2, next);
-          const cell = getBoardCell(d.screenX, d.screenY, next, 2);
+        const nextPan = clampPan({ x: view.pan.x + dx, y: view.pan.y + dy }, view.scale, metrics.size);
+        if (nextPan.x !== view.pan.x || nextPan.y !== view.pan.y) {
+          const nextView = { scale: view.scale, pan: nextPan };
+          setCamera(nextView);
+          const cell = getBoardCell(d.screenX, d.screenY, nextView);
           const row = cell?.row ?? -1;
           const col = cell?.col ?? -1;
           if (row !== d.currentRow || col !== d.currentCol) {
@@ -630,7 +860,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [zoomable, zoom, drag.active, drag.moved, getBoardCell, getViewportMetrics, setView]);
+  }, [zoomable, zoomedUi, drag.active, drag.moved, getBoardCell, getViewportMetrics, setCamera]);
 
   // Viewport pan / pinch / double-tap tracking. Pointers that start on the rack
   // never enter this map; staged board tiles are tracked only so a second
@@ -642,8 +872,10 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     if (targetEl?.closest?.('.board-zoom-controls')) return;
     if (blankPromptRef.current) return;
 
+    stopCameraMotion();
     const pointers = pointersRef.current;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const view = cameraRef.current;
 
     if (pointers.size === 2) {
       cancelTileDrag();
@@ -657,11 +889,14 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         const midX = (pts[0].x + pts[1].x) / 2 - metrics.left;
         const midY = (pts[0].y + pts[1].y) / 2 - metrics.top;
         const distance = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
-        const p = panRef.current;
-        const z = zoomRef.current;
         pinchRef.current = {
           startDistance: distance,
-          anchor: { x: (midX - p.x) / z, y: (midY - p.y) / z },
+          startScale: view.scale,
+          startPan: view.pan,
+          anchor: {
+            x: (midX - view.pan.x) / view.scale,
+            y: (midY - view.pan.y) / view.scale,
+          },
         };
       }
       return;
@@ -672,28 +907,67 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     const cellKey = cellEl ? `${cellEl.dataset.row},${cellEl.dataset.col}` : null;
     const isStaged = cellKey !== null && placedRef.current.has(cellKey);
 
-    if (zoomRef.current > 1 && !isStaged) {
+    if (view.scale > ZOOMED_EPSILON && !isStaged) {
       panGestureRef.current = {
         pointerId: event.pointerId,
+        pointerType: event.pointerType || 'mouse',
         startX: event.clientX,
         startY: event.clientY,
-        startPan: panRef.current,
+        startPan: view.pan,
         active: false,
-        target: event.target,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        lastTime: performance.now(),
+        vx: 0,
+        vy: 0,
       };
     } else {
       panGestureRef.current = null;
     }
 
     const tapEligible = !!cellEl && !isStaged && !selectedTileId;
-    tapCandidateRef.current = tapEligible
-      ? { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, time: performance.now() }
+    tapCandidateRef.current = tapEligible && cellEl
+      ? {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        time: performance.now(),
+        cell: { row: Number(cellEl.dataset.row), col: Number(cellEl.dataset.col) },
+      }
       : null;
     if (!tapEligible) lastTapRef.current = null;
-  }, [zoomable, selectedTileId, cancelTileDrag, getViewportMetrics]);
+  }, [zoomable, selectedTileId, cancelTileDrag, getViewportMetrics, stopCameraMotion]);
 
   useEffect(() => {
     if (!zoomable) return;
+
+    const startInertia = (vx: number, vy: number) => {
+      // vx/vy are pixels per millisecond; convert to pixels per 60fps frame.
+      let velocity = { x: vx * 16, y: vy * 16 };
+      if (Math.hypot(velocity.x, velocity.y) < 0.8) return;
+      const tick = () => {
+        const metrics = getViewportMetrics();
+        if (!metrics) {
+          inertiaRafRef.current = null;
+          return;
+        }
+        const current = cameraRef.current;
+        const rawX = current.pan.x + velocity.x;
+        const rawY = current.pan.y + velocity.y;
+        const nextPan = clampPan({ x: rawX, y: rawY }, current.scale, metrics.size);
+        setCamera({ scale: current.scale, pan: nextPan });
+        velocity = {
+          x: nextPan.x === rawX ? velocity.x * 0.92 : 0,
+          y: nextPan.y === rawY ? velocity.y * 0.92 : 0,
+        };
+        if (Math.hypot(velocity.x, velocity.y) < 0.35) {
+          inertiaRafRef.current = null;
+          return;
+        }
+        inertiaRafRef.current = requestAnimationFrame(tick);
+      };
+      inertiaRafRef.current = requestAnimationFrame(tick);
+    };
 
     const onPointerMove = (event: PointerEvent) => {
       const pointers = pointersRef.current;
@@ -702,45 +976,51 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       tracked.x = event.clientX;
       tracked.y = event.clientY;
 
+      const metrics = getViewportMetrics();
+      if (!metrics) return;
+
+      // Continuous pinch: scale and pan follow the fingers every frame, with
+      // the content under the midpoint staying anchored.
       const pinch = pinchRef.current;
       if (pinch && pointers.size >= 2) {
-        const metrics = getViewportMetrics();
-        if (!metrics) return;
         const pts = Array.from(pointers.values());
         const distance = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
         const midX = (pts[0].x + pts[1].x) / 2 - metrics.left;
         const midY = (pts[0].y + pts[1].y) / 2 - metrics.top;
-        const scale = distance / pinch.startDistance;
-        if (zoomRef.current === 1) {
-          if (scale > PINCH_OUT_SCALE) {
-            const nextPan = clampPan({ x: midX - pinch.anchor.x * 2, y: midY - pinch.anchor.y * 2 }, 2, metrics.size);
-            setView(2, nextPan);
-          }
-        } else if (scale < PINCH_IN_SCALE) {
-          setView(1, { x: 0, y: 0 });
-          pinchRef.current = null;
-        } else {
-          const nextPan = clampPan({ x: midX - pinch.anchor.x * 2, y: midY - pinch.anchor.y * 2 }, 2, metrics.size);
-          if (nextPan.x !== panRef.current.x || nextPan.y !== panRef.current.y) setView(2, nextPan);
-        }
+        const scale = clampNumber(pinch.startScale * (distance / pinch.startDistance), MIN_ZOOM, MAX_ZOOM);
+        const pan = clampPan({
+          x: midX - pinch.anchor.x * scale,
+          y: midY - pinch.anchor.y * scale,
+        }, scale, metrics.size);
+        setCamera({ scale, pan });
         return;
       }
 
       const panGesture = panGestureRef.current;
-      if (panGesture && panGesture.pointerId === event.pointerId && zoomRef.current > 1) {
+      if (panGesture && panGesture.pointerId === event.pointerId && cameraRef.current.scale > ZOOMED_EPSILON) {
         const dx = event.clientX - panGesture.startX;
         const dy = event.clientY - panGesture.startY;
         if (!panGesture.active) {
-          const threshold = event.pointerType === 'touch' ? PAN_THRESHOLD_TOUCH : PAN_THRESHOLD_MOUSE;
+          const threshold = panGesture.pointerType === 'touch' ? PAN_THRESHOLD_TOUCH : PAN_THRESHOLD_MOUSE;
           if (Math.hypot(dx, dy) < threshold) return;
           panGesture.active = true;
+          stopCameraMotion();
           setPanningViewport(true);
           tapCandidateRef.current = null;
         }
-        const metrics = getViewportMetrics();
-        if (!metrics) return;
-        const next = clampPan({ x: panGesture.startPan.x + dx, y: panGesture.startPan.y + dy }, 2, metrics.size);
-        if (next.x !== panRef.current.x || next.y !== panRef.current.y) setView(2, next);
+        const now = performance.now();
+        const dt = Math.max(1, now - panGesture.lastTime);
+        panGesture.vx = (event.clientX - panGesture.lastX) / dt;
+        panGesture.vy = (event.clientY - panGesture.lastY) / dt;
+        panGesture.lastX = event.clientX;
+        panGesture.lastY = event.clientY;
+        panGesture.lastTime = now;
+        const scale = cameraRef.current.scale;
+        const pan = clampPan({
+          x: panGesture.startPan.x + dx,
+          y: panGesture.startPan.y + dy,
+        }, scale, metrics.size);
+        setCamera({ scale, pan });
       }
     };
 
@@ -753,12 +1033,40 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         : null;
       pointers.delete(event.pointerId);
 
-      if (pointers.size < 2) pinchRef.current = null;
+      if (wasPinch && pointers.size < 2) {
+        pinchRef.current = null;
+        setPanningViewport(false);
+        settlePinch();
+        // If one finger remains, it can keep panning from where it is.
+        const remaining = Array.from(pointers.entries())[0];
+        if (remaining && cameraRef.current.scale > ZOOMED_EPSILON) {
+          const current = cameraRef.current;
+          panGestureRef.current = {
+            pointerId: remaining[0],
+            pointerType: event.pointerType || 'touch',
+            startX: remaining[1].x,
+            startY: remaining[1].y,
+            startPan: current.pan,
+            active: false,
+            lastX: remaining[1].x,
+            lastY: remaining[1].y,
+            lastTime: performance.now(),
+            vx: 0,
+            vy: 0,
+          };
+        } else {
+          panGestureRef.current = null;
+        }
+        return;
+      }
 
       if (panGesture) {
         if (panGesture.active) {
           suppressNextClick(null);
           setPanningViewport(false);
+          if (!cancelled && !prefersReducedMotion()) {
+            startInertia(panGesture.vx, panGesture.vy);
+          }
         }
         panGestureRef.current = null;
       }
@@ -797,6 +1105,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       tapCandidateRef.current = null;
       lastTapRef.current = null;
       setPanningViewport(false);
+      stopCameraMotion();
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -809,7 +1118,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
       window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('blur', onWindowBlur);
     };
-  }, [zoomable, getViewportMetrics, setView, suppressNextClick]);
+  }, [zoomable, getViewportMetrics, setCamera, settlePinch, suppressNextClick, stopCameraMotion]);
 
   const handleCellClick = useCallback((row: number, col: number) => {
     if (readOnly) return;
@@ -892,6 +1201,13 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
   }, [board]);
 
   const preview = getPreviewState();
+  const previewWordsKey = preview?.words?.map(w => `${w.word}:${w.score}`).join('|') ?? '';
+  useEffect(() => {
+    onPreviewChange?.(preview);
+    // The preview object is recreated every render; these primitive fields
+    // capture every meaningful change for the shared action bar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview?.valid, preview?.error, preview?.score, preview?.isBingo, previewWordsKey, onPreviewChange]);
 
   const handlePlay = useCallback(() => {
     if (!preview || !preview.valid || preview.score === null) return;
@@ -946,8 +1262,22 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     hookSet.add(`${hook.row},${hook.col}`);
   }
 
+  // Latest-play highlight/animation sets.
+  const lastMovePlacements = lastMove?.actionType === 'play' ? lastMove.placements : [];
+  const lastMoveCellSet = new Set(lastMovePlacements.map(p => `${p.row},${p.col}`));
+  const highlightActive = placedTiles.size === 0 && lastMoveCellSet.size > 0;
+  const highlightColor = lastMove ? playerColor(lastMove.playerIndex) : undefined;
+  const enteringDelays = enteringMove && enteringMove.key === lastMoveKey ? enteringMove.delays : null;
+  const enteringDelayAt = (key: string): number | undefined => {
+    if (!enteringDelays?.has(key)) return undefined;
+    const delay = enteringDelays.get(key);
+    return delay === undefined ? undefined : delay;
+  };
+
   const showDragGhost = drag.active && drag.moved && drag.tile;
-  const ghostSize = zoomedCellSize;
+  const ghostSize = cellSize * Math.max(1, cameraRef.current.scale);
+  const ghostLetterSize = Math.max(11, Math.round(ghostSize * 0.42));
+  const ghostScoreSize = Math.max(7, Math.round(ghostSize * 0.2));
   const ghostTop = drag.pointerType === 'touch'
     ? drag.screenY - ghostSize * 1.4
     : drag.screenY - ghostSize / 2;
@@ -966,8 +1296,10 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         zIndex: 999,
       }}
     >
-      <span className="tile-letter">{ghostUnassigned ? '★' : ghostBlank ? drag.tile!.letter.toLowerCase() : drag.tile!.letter}</span>
-      {!ghostBlank && <span className="tile-score">{drag.tile!.score}</span>}
+      <span className="tile-letter" style={{ fontSize: ghostUnassigned ? Math.round(ghostSize * 0.5) : ghostLetterSize }}>
+        {ghostUnassigned ? '★' : ghostBlank ? drag.tile!.letter.toLowerCase() : drag.tile!.letter}
+      </span>
+      {!ghostBlank && <span className="tile-score" style={{ fontSize: ghostScoreSize }}>{drag.tile!.score}</span>}
     </div>
   ) : null;
 
@@ -975,28 +1307,32 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
     return <div className="board-grid-wrapper" style={{ height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>Board unavailable</div>;
   }
 
+  const camera = cameraRef.current;
+
   return (
     <div
-      className="board-grid-wrapper"
+      className={`board-grid-wrapper ${showBoardActions ? '' : 'external-actions'} ${readOnly ? 'is-readonly' : ''}`}
       data-input-mode={effectiveTouch ? 'touch' : 'drag'}
       data-dragging={drag.active && drag.moved ? 'true' : undefined}
       onContextMenu={e => e.preventDefault()}
-      style={{ position: 'relative', marginBottom: readOnly ? 0 : undefined }}
+      style={{ position: 'relative' }}
     >
       <div
         ref={viewportRef}
-        className={`board-viewport ${zoom > 1 ? 'is-zoomed' : ''} ${panningViewport ? 'is-panning' : ''}`}
+        className={`board-viewport ${zoomedUi ? 'is-zoomed' : ''} ${panningViewport ? 'is-panning' : ''}`}
         data-zoomable={zoomable ? 'true' : undefined}
-        data-zoom={zoomable ? zoom : undefined}
+        data-zoom={zoomable ? (zoomedUi ? 'in' : 'fit') : undefined}
         onPointerDown={handleViewportPointerDown}
         style={{ width: boardPx, height: boardPx }}
       >
         <div
-          className="board-zoom-layer"
+          ref={layerRef}
+          className={`board-zoom-layer ${cameraAnimating ? 'is-animating' : ''}`}
           style={{
-            width: zoomedBoardPx,
-            height: zoomedBoardPx,
-            transform: `translate(${pan.x}px, ${pan.y}px)`,
+            width: boardPx,
+            height: boardPx,
+            transform: `translate3d(${camera.pan.x}px, ${camera.pan.y}px, 0) scale(${camera.scale})`,
+            transformOrigin: '0 0',
           }}
         >
           <div
@@ -1004,23 +1340,28 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
             className="board-grid"
             onDragStart={e => e.preventDefault()}
             style={{
-              width: zoomedBoardPx,
-              height: zoomedBoardPx,
+              width: boardPx,
+              height: boardPx,
               display: 'grid',
-              gridTemplateColumns: `repeat(${BOARD_SIZE}, ${zoomedCellSize}px)`,
-              gridTemplateRows: `repeat(${BOARD_SIZE}, ${zoomedCellSize}px)`,
+              gridTemplateColumns: `repeat(${BOARD_SIZE}, ${cellSize}px)`,
+              gridTemplateRows: `repeat(${BOARD_SIZE}, ${cellSize}px)`,
               gap: 0,
               position: 'relative',
             }}
           >
             {board.map((row, ri) =>
               row.map((square, ci) => {
-                const placedKey = `${ri},${ci}`;
+                const key = `${ri},${ci}`;
+                const placedKey = key;
                 const placed = placedTiles.get(placedKey);
-                const isJustPlaced = placed && justPlacedIds.has(placed.tile.id);
+                const isJustPlaced = !!placed && justPlacedIds.has(placed.tile.id);
+                const enterDelay = enteringDelayAt(key);
+                const isEntering = enterDelay !== undefined;
                 const showFlash: { row: number; col: number; success: boolean } | null = dropFlash !== null && dropFlash.row === ri && dropFlash.col === ci ? dropFlash : null;
-                const staggerDelay = aiStaggerMap?.get(`${ri},${ci}`);
                 const isTapTarget = !readOnly && !!selectedTileId && !placed && square.tile === null;
+                const lastMoveKind = highlightActive && lastMoveCellSet.has(key)
+                  ? (lastMove?.isComputer ? 'computer' : 'human')
+                  : null;
 
                 return (
                   <BoardCell
@@ -1029,15 +1370,17 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
                       ...square,
                       tile: placed ? placed.tile : square.tile,
                     }}
-                    cellSize={zoomedCellSize}
-                    tileJustPlaced={isJustPlaced}
-                    tileStaggerDelay={staggerDelay}
+                    cellSize={cellSize}
+                    tileJustPlaced={isJustPlaced || isEntering}
+                    tileStaggerDelay={isEntering ? enterDelay : undefined}
                     dropFlash={showFlash}
                     isDropTarget={drag.active && drag.moved && drag.currentRow === ri && drag.currentCol === ci}
                     dropValid={!isBoardSquareOccupied(ri, ci)}
                     isTapTarget={isTapTarget}
-                    hintLetter={hintMap.get(`${ri},${ci}`) ?? null}
-                    isHookTarget={hookSet.has(`${ri},${ci}`) && !placed && square.tile === null}
+                    hintLetter={hintMap.get(key) ?? null}
+                    isHookTarget={hookSet.has(key) && !placed && square.tile === null}
+                    tileLastMove={lastMoveKind}
+                    lastMoveColor={highlightColor}
                     onClick={() => handleCellClick(ri, ci)}
                     onPointerDown={(e) => handleBoardPointerDown(ri, ci, e)}
                   />
@@ -1049,7 +1392,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
 
         {zoomable && (
           <div className="board-zoom-controls">
-            {zoom > 1 && (
+            {zoomedUi && (
               <button
                 type="button"
                 className="board-zoom-btn"
@@ -1062,13 +1405,13 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
             )}
             <button
               type="button"
-              className={`board-zoom-btn ${zoom > 1 ? 'is-fit-label' : ''}`}
+              className={`board-zoom-btn ${zoomedUi ? 'is-fit-label' : ''}`}
               onClick={toggleZoom}
-              aria-label={zoom > 1 ? 'Show whole board' : 'Zoom in on board'}
-              aria-pressed={zoom > 1}
-              title={zoom > 1 ? 'Show whole board' : 'Zoom in on board'}
+              aria-label={zoomedUi ? 'Show whole board' : 'Zoom in on board'}
+              aria-pressed={zoomedUi}
+              title={zoomedUi ? 'Show whole board' : 'Zoom in on board'}
             >
-              {zoom > 1 ? '1×' : '🔍'}
+              {zoomedUi ? '1×' : '🔍'}
             </button>
           </div>
         )}
@@ -1093,7 +1436,7 @@ export const BoardGrid = forwardRef<BoardGridHandle, BoardGridProps>(function Bo
         </div>
       ) : null}
 
-      {!readOnly && (
+      {!readOnly && showBoardActions && (
         <div className="board-actions">
           <button className="btn btn-primary" disabled={!preview?.valid} onClick={handlePlay}>
             Play

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSettings } from '../../state/SettingsContext';
+import { requestMotionPermission } from '../../hooks/useShakeToShuffle';
 import { DebugPanel } from '../DebugPanel';
 import { NigelLogo } from '../NigelLogo/NigelLogo';
 
@@ -60,6 +61,23 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
   const { settings, updateSettings } = useSettings();
   const [showDebug, setShowDebug] = useState(false);
   const [showThanks, setShowThanks] = useState(false);
+  const [motionDenied, setMotionDenied] = useState(false);
+
+  const handleShakeToggle = async (checked: boolean) => {
+    if (!checked) {
+      setMotionDenied(false);
+      updateSettings({ shakeToShuffle: false });
+      return;
+    }
+    const granted = await requestMotionPermission();
+    if (!granted) {
+      setMotionDenied(true);
+      updateSettings({ shakeToShuffle: false });
+      return;
+    }
+    setMotionDenied(false);
+    updateSettings({ shakeToShuffle: true });
+  };
 
   if (showDebug) {
     return <DebugPanel onClose={() => setShowDebug(false)} />;
@@ -162,15 +180,32 @@ export function Settings({ onClose, onSimulatorClick }: SettingsProps) {
 
               <label
                 className="setting-row"
-                title="On phones, zoom the board to 2× and centre it on the latest move at the start of your turn. You can still pinch or use the board zoom button."
+                title="On phones, slide and zoom the board contextually to the latest move (including the computer's moves). You can still pinch, drag or use the board zoom button."
               >
-                <span>Camera Zoom on Mobile</span>
+                <span>Contextual Camera Zoom on Mobile</span>
                 <input
                   type="checkbox"
                   checked={settings.cameraZoom}
                   onChange={e => updateSettings({ cameraZoom: e.target.checked })}
                 />
               </label>
+
+              <label
+                className="setting-row"
+                title="On phones with motion sensors, shake the device to shuffle your rack. Shuffle also stays available from the board menu."
+              >
+                <span>Shake to Shuffle on Mobile</span>
+                <input
+                  type="checkbox"
+                  checked={settings.shakeToShuffle}
+                  onChange={e => { void handleShakeToggle(e.target.checked); }}
+                />
+              </label>
+              {motionDenied && (
+                <p className="setting-note setting-note-error">
+                  Motion access was blocked. Allow motion sensors for this site in your browser settings, or use Shuffle rack from the board menu.
+                </p>
+              )}
             </div>
 
             <div className="settings-version">{APP_VERSION}</div>

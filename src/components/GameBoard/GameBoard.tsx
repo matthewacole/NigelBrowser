@@ -4,7 +4,8 @@ import type { Move } from '../../types/Move';
 import { useGame } from '../../state/GameContext';
 import { useSettings } from '../../state/SettingsContext';
 import { useResponsive } from '../../hooks/useResponsive';
-import { BoardGrid, type BoardGridHandle } from '../Board/BoardGrid';
+import { useShakeToShuffle } from '../../hooks/useShakeToShuffle';
+import { BoardGrid, type BoardGridHandle, type BoardGridPreview } from '../Board/BoardGrid';
 
 import { Rack } from '../Rack/Rack';
 import { Scoreboard } from '../Scoreboard/Scoreboard';
@@ -19,6 +20,7 @@ import { WinProbabilityBar } from '../WinProbability/WinProbabilityBar';
 import { GRADE_LABELS } from '../../ai/moveGrading';
 import type { SolverCandidate } from '../../types/AI';
 import { debugLogger } from '../../utils/DebugLogger';
+import { getLastMoveInfo } from '../../utils/lastMove';
 
 interface GameBoardProps {
   onSimulatorLaunch?: () => void;
@@ -33,11 +35,13 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const [showExchange, setShowExchange] = useState(false);
   const [showTileBag, setShowTileBag] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showForfeitConfirm, setShowForfeitConfirm] = useState(false);
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
   const [animateBingo, setAnimateBingo] = useState(false);
   const [bingoScore, setBingoScore] = useState(0);
   const [placedTileIds, setPlacedTileIds] = useState<string[]>([]);
-  const [aiStaggerMap, setAiStaggerMap] = useState<Map<string, number>>(new Map());
+  const [preview, setPreview] = useState<BoardGridPreview | null>(null);
+  const [isDraggingTile, setIsDraggingTile] = useState(false);
   const [showAnalyzer, setShowAnalyzer] = useState(false);
   const [previewCandidate, setPreviewCandidate] = useState<SolverCandidate | null>(null);
   const [dismissedFeedbackIndex, setDismissedFeedbackIndex] = useState<number | null>(null);
@@ -46,31 +50,23 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
   const currentPlayer = state.game.players[state.game.currentPlayerIndex];
   const isAIThinking = state.game.players[state.game.currentPlayerIndex]?.type === 'computer';
   const analysisEnabled = state.game.analysisEnabled !== false;
+  const lastMoveInfo = useMemo(() => getLastMoveInfo(state.game), [state.game]);
 
-  // Mobile camera: a fresh key at the start of each human turn zooms to the
-  // latest played tiles (or the centre star on the opening turn).
+  // Mobile camera: every committed play (human or computer) gets a fresh key
+  // and the tiles it placed, so the camera can frame that move contextually.
+  // Before the opening play, frame the centre star.
   const camera = useMemo(() => {
     if (!isMobile || state.game.phase !== 'playing') {
-      return { key: null as string | null, focus: null as { row: number; col: number } | null };
+      return { key: null as string | null, cells: null as { row: number; col: number }[] | null };
     }
-    const player = state.game.players[state.game.currentPlayerIndex];
-    if (!player || player.type !== 'human') return { key: null, focus: null };
-    let focus = { row: 7, col: 7 };
-    for (let i = state.game.moveHistory.length - 1; i >= 0; i--) {
-      const action = state.game.moveHistory[i]?.action;
-      if (action && action.type === 'play' && action.placements && action.placements.length > 0) {
-        const placements = action.placements;
-        const count = placements.length;
-        focus = {
-          row: Math.round(placements.reduce((sum, p) => sum + p.row, 0) / count),
-          col: Math.round(placements.reduce((sum, p) => sum + p.col, 0) / count),
-        };
-        break;
-      }
+    if (lastMoveInfo && lastMoveInfo.actionType === 'play' && lastMoveInfo.placements.length > 0) {
+      return { key: lastMoveInfo.key, cells: lastMoveInfo.placements };
     }
-    const key = `${state.game.gameId}:${state.game.currentPlayerIndex}:${state.game.moveHistory.length}:${state.game.turnNumber}`;
-    return { key, focus };
-  }, [isMobile, state.game.phase, state.game.players, state.game.currentPlayerIndex, state.game.moveHistory, state.game.gameId, state.game.turnNumber]);
+    if (state.game.moveHistory.length === 0) {
+      return { key: `open:${state.game.gameId}`, cells: [{ row: 7, col: 7 }] };
+    }
+    return { key: null, cells: null };
+  }, [isMobile, state.game.phase, state.game.gameId, state.game.moveHistory.length, lastMoveInfo]);
 
   const visibleRack = (currentPlayer?.rack ?? []).filter(t => !placedTileIds.includes(t.id));
 
@@ -82,25 +78,6 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
       return () => clearTimeout(timer);
     }
   }, [state.ui.showBingoConfetti, state.ui.bingoScore]);
-
-  // AI staggered tile placement
-  useEffect(() => {
-    const positions = state.ui.lastPlacedTilePositions;
-    if (positions.length > 0) {
-      const lastMove = state.game.moveHistory[state.game.moveHistory.length - 1];
-      const lastPlayer = lastMove ? state.game.players[lastMove.playerIndex] : null;
-      if (lastPlayer?.type === 'computer') {
-        const stagger = new Map<string, number>();
-        positions.forEach((pos, i) => {
-          stagger.set(`${pos.row},${pos.col}`, i * 0.4);
-        });
-        setAiStaggerMap(stagger);
-        const maxDelay = positions.length * 400 + 100;
-        const timer = setTimeout(() => setAiStaggerMap(new Map()), maxDelay);
-        return () => clearTimeout(timer);
-      }
-    }
-  }, [state.game.moveHistory.length, state.ui.lastPlacedTilePositions, state.game.players]);
 
   const handleCommitMove = useCallback((move: Move) => {
     attemptPlay(move);
@@ -148,13 +125,37 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
     dispatch({ type: 'SHUFFLE_RACK' });
   }, [dispatch]);
 
+  const handleShakeShuffle = useCallback(() => {
+    if (isAIThinking || isDraggingTile) return;
+    if (document.querySelector('.blank-picker-overlay, [data-definition-popover], .modal-overlay')) return;
+    handleShuffle();
+    if (typeof navigator.vibrate === 'function') navigator.vibrate(12);
+  }, [isAIThinking, isDraggingTile, handleShuffle]);
+
+  // Shake-to-shuffle only listens during an interactive human turn, never
+  // while dragging a tile or with a modal open. The board menu keeps Shuffle
+  // as a fallback for devices without motion sensors.
+  useShakeToShuffle({
+    enabled: isMobile && settings.shakeToShuffle,
+    active: isMobile
+      && state.game.phase === 'playing'
+      && !isAIThinking
+      && !showExchange
+      && !showSettings
+      && !showTileBag
+      && !showAnalyzer
+      && !showForfeitConfirm
+      && !isDraggingTile,
+    onShuffle: handleShakeShuffle,
+  });
+
   const handleRackTilePointerDown = useCallback((tile: TileType, e: React.PointerEvent) => {
     boardGridRef.current?.handleRackPointerDown(tile, e);
   }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showExchange || showTileBag || showSettings || showAnalyzer) return;
+      if (showExchange || showTileBag || showSettings || showAnalyzer || showForfeitConfirm) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       // Keep keyboard activation of move-log word definitions and modal
@@ -185,7 +186,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showExchange, showTileBag, showSettings, showAnalyzer, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
+  }, [showExchange, showTileBag, showSettings, showAnalyzer, showForfeitConfirm, isAIThinking, handleShuffle, passTurn, state.game.turnNumber, currentPlayer?.name]);
 
   const openAnalyzer = useCallback(() => {
     if (isAIThinking || !analysisEnabled) return;
@@ -196,6 +197,10 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
     setShowAnalyzer(false);
     setPreviewCandidate(null);
   }, []);
+
+  if (state.game.phase !== 'playing') {
+    return null;
+  }
 
   const feedbackBanner = currentFeedback ? (
     <div className={`move-feedback grade-${currentFeedback.grade} ${feedbackSeverity}`} role="status">
@@ -214,14 +219,133 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
         aria-label="Dismiss move feedback"
         onClick={() => setDismissedFeedbackIndex(currentFeedback.moveIndex)}
       >
-        ×
+        ✕
       </button>
     </div>
   ) : null;
 
-  if (state.game.phase !== 'playing') {
-    return null;
-  }
+  const openForfeitConfirm = () => setShowForfeitConfirm(true);
+
+  // One shared action bar for Play / Recall / Exchange / Pass. Desktop adds
+  // the Analyzer and Shuffle buttons here; mobile keeps those in the score
+  // pane/overflow menu so the thumb row stays uncluttered.
+  const actionBar = (
+    <div className={`action-buttons game-action-bar ${isMobile ? 'action-buttons-mobile' : 'action-buttons-desktop'} ${isAIThinking ? 'is-thinking' : ''}`}>
+      <button
+        type="button"
+        className="btn btn-primary game-action-btn"
+        disabled={!preview?.valid || isAIThinking}
+        onClick={() => boardGridRef.current?.handlePlay()}
+      >
+        Play
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary game-action-btn"
+        disabled={placedTileIds.length === 0 || isAIThinking}
+        onClick={() => boardGridRef.current?.handleRecall()}
+      >
+        Recall
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary game-action-btn"
+        disabled={state.game.bag.count === 0 || isAIThinking}
+        onClick={() => setShowExchange(true)}
+      >
+        Exchange
+      </button>
+      <button
+        type="button"
+        className="btn btn-ghost game-action-btn"
+        disabled={isAIThinking}
+        onClick={passTurn}
+      >
+        Pass
+      </button>
+      {!isMobile && analysisEnabled && (
+        <button
+          type="button"
+          className="btn btn-secondary game-action-extra"
+          disabled={isAIThinking}
+          onClick={openAnalyzer}
+        >
+          Analyzer
+        </button>
+      )}
+      {!isMobile && (
+        <button
+          type="button"
+          className="btn btn-ghost game-action-extra"
+          disabled={isAIThinking}
+          onClick={handleShuffle}
+        >
+          Shuffle
+        </button>
+      )}
+    </div>
+  );
+
+  const forfeitModal = showForfeitConfirm ? (
+    <div className="modal-overlay" onClick={() => setShowForfeitConfirm(false)}>
+      <div
+        className="modal forfeit-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="forfeit-modal-title"
+        onClick={e => e.stopPropagation()}
+      >
+        <h3 id="forfeit-modal-title">Forfeit this game?</h3>
+        <p>Your opponent will be awarded the win. This can&apos;t be undone.</p>
+        <div className="forfeit-modal-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setShowForfeitConfirm(false)}
+          >
+            Keep playing
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => {
+              setShowForfeitConfirm(false);
+              forfeit();
+            }}
+          >
+            Forfeit game
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const bagModal = showTileBag ? (
+    <div className="modal-overlay" onClick={() => setShowTileBag(false)}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <TileBagView bag={state.game.bag} />
+        <button className="btn btn-secondary" onClick={() => setShowTileBag(false)}>Close</button>
+      </div>
+    </div>
+  ) : null;
+
+  const settingsModal = showSettings ? (
+    <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
+  ) : null;
+
+  const analyzerModal = analysisEnabled && showAnalyzer ? (
+    <AnalyzerPanel
+      board={state.game.board}
+      rack={currentPlayer?.rack ?? []}
+      bagCount={state.game.bag.count}
+      onClose={closeAnalyzer}
+      onPreview={setPreviewCandidate}
+    />
+  ) : null;
+
+  const bingoOverlay = animateBingo ? (
+    <BingoConfetti score={bingoScore} onDone={() => setAnimateBingo(false)} />
+  ) : null;
 
   // Mobile layout
   if (isMobile) {
@@ -230,13 +354,18 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
         <ScoreBar
           players={state.game.players}
           currentPlayerIndex={state.game.currentPlayerIndex}
-          turnNumber={state.game.turnNumber}
           moveHistory={state.game.moveHistory}
-          onSettingsClick={() => setShowSettings(true)}
           bagCount={state.game.bag.count}
+          game={state.game}
+          lastMove={lastMoveInfo}
+          analysisEnabled={analysisEnabled}
+          shakeToShuffle={settings.shakeToShuffle}
+          onSettingsClick={() => setShowSettings(true)}
+          onOpenBag={() => setShowTileBag(true)}
+          onOpenAnalyzer={openAnalyzer}
+          onShuffle={handleShuffle}
+          onForfeit={openForfeitConfirm}
         />
-
-        <WinProbabilityBar game={state.game} compact />
 
         {state.ui.errorMessage && (
           <div className="error-banner">{state.ui.errorMessage}</div>
@@ -251,18 +380,21 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
             rackTiles={visibleRack}
             onRecallTiles={handleRecallTiles}
             onPlacedTilesChange={handlePlacedTilesChange}
+            onPreviewChange={setPreview}
+            onDraggingChange={setIsDraggingTile}
             readOnly={isAIThinking}
-            aiStaggerMap={aiStaggerMap}
             sidebarWidth={0}
             padding={boardPadding}
             touchMode={isTouchDevice || isMobile}
             selectedTileId={selectedTileId}
             onSelectRackTile={handleSelectRackTile}
             hintCandidate={previewCandidate}
+            showBoardActions={false}
             zoomable
             autoCamera={settings.cameraZoom}
             cameraKey={camera.key}
-            focusCell={camera.focus}
+            cameraCells={camera.cells}
+            lastMove={lastMoveInfo}
           />
         </div>
 
@@ -286,73 +418,15 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
                 tapToPlace={isTouchDevice || isMobile}
               />
             )}
-
-            <div className="action-buttons action-buttons-mobile">
-              {analysisEnabled && (
-                <button
-                  className="btn btn-secondary"
-                  disabled={isAIThinking}
-                  onClick={openAnalyzer}
-                >
-                  Analyzer
-                </button>
-              )}
-              <button
-                className="btn btn-secondary"
-                disabled={state.game.bag.count === 0 || isAIThinking}
-                onClick={() => setShowExchange(true)}
-              >
-                Exchange
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={isAIThinking}
-                onClick={passTurn}
-              >
-                Pass
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={isAIThinking}
-                onClick={handleShuffle}
-              >
-                Shuffle
-              </button>
-              <button
-                className="btn btn-danger"
-                disabled={isAIThinking}
-                onClick={forfeit}
-              >
-                Forfeit
-              </button>
-            </div>
+            {actionBar}
           </>
         )}
 
-        {showTileBag && (
-          <div className="modal-overlay" onClick={() => setShowTileBag(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()}>
-              <TileBagView bag={state.game.bag} />
-              <button className="btn btn-secondary" onClick={() => setShowTileBag(false)}>Close</button>
-            </div>
-          </div>
-        )}
-
-        {showSettings && (
-          <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
-        )}
-
-        {analysisEnabled && showAnalyzer && (
-          <AnalyzerPanel
-            board={state.game.board}
-            rack={currentPlayer?.rack ?? []}
-            bagCount={state.game.bag.count}
-            onClose={closeAnalyzer}
-            onPreview={setPreviewCandidate}
-          />
-        )}
-
-        {animateBingo && <BingoConfetti score={bingoScore} onDone={() => setAnimateBingo(false)} />}
+        {bagModal}
+        {settingsModal}
+        {analyzerModal}
+        {forfeitModal}
+        {bingoOverlay}
       </div>
     );
   }
@@ -370,8 +444,16 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
           <WinProbabilityBar game={state.game} />
           <MoveLog moveHistory={state.game.moveHistory} players={state.game.players} />
           <div className="sidebar-actions">
-            <button className="btn btn-ghost sidebar-settings-btn" onClick={() => setShowSettings(true)}>
+            <button className="btn btn-ghost sidebar-settings-btn" onClick={() => setShowSettings(true)} aria-label="Settings">
               ⚙
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost sidebar-forfeit-btn"
+              disabled={isAIThinking}
+              onClick={openForfeitConfirm}
+            >
+              Forfeit
             </button>
           </div>
         </div>
@@ -390,14 +472,16 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
               rackTiles={visibleRack}
               onRecallTiles={handleRecallTiles}
               onPlacedTilesChange={handlePlacedTilesChange}
+              onPreviewChange={setPreview}
               readOnly={isAIThinking}
-              aiStaggerMap={aiStaggerMap}
               sidebarWidth={sidebarWidth}
               padding={boardPadding}
               touchMode={isTouchDevice}
               selectedTileId={selectedTileId}
               onSelectRackTile={handleSelectRackTile}
               hintCandidate={previewCandidate}
+              showBoardActions={false}
+              lastMove={lastMoveInfo}
             />
           </div>
 
@@ -421,46 +505,7 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
                   tapToPlace={isTouchDevice}
                 />
               )}
-
-              <div className="action-buttons">
-                {analysisEnabled && (
-                  <button
-                    className="btn btn-secondary"
-                    disabled={isAIThinking}
-                    onClick={openAnalyzer}
-                  >
-                    Analyzer
-                  </button>
-                )}
-                <button
-                  className="btn btn-secondary"
-                  disabled={state.game.bag.count === 0 || isAIThinking}
-                  onClick={() => setShowExchange(true)}
-                >
-                  Exchange
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  disabled={isAIThinking}
-                  onClick={passTurn}
-                >
-                  Pass
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  disabled={isAIThinking}
-                  onClick={handleShuffle}
-                >
-                  Shuffle
-                </button>
-                <button
-                  className="btn btn-danger"
-                  disabled={isAIThinking}
-                  onClick={forfeit}
-                >
-                  Forfeit
-                </button>
-              </div>
+              {actionBar}
             </>
           )}
         </div>
@@ -473,30 +518,11 @@ export function GameBoard({ onSimulatorLaunch }: GameBoardProps) {
         <span>Turn {state.game.turnNumber}</span>
       </div>
 
-      {showTileBag && (
-        <div className="modal-overlay" onClick={() => setShowTileBag(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <TileBagView bag={state.game.bag} />
-            <button className="btn btn-secondary" onClick={() => setShowTileBag(false)}>Close</button>
-          </div>
-        </div>
-      )}
-
-      {showSettings && (
-        <Settings onClose={() => setShowSettings(false)} onSimulatorClick={onSimulatorLaunch} />
-      )}
-
-      {analysisEnabled && showAnalyzer && (
-        <AnalyzerPanel
-          board={state.game.board}
-          rack={currentPlayer?.rack ?? []}
-          bagCount={state.game.bag.count}
-          onClose={closeAnalyzer}
-          onPreview={setPreviewCandidate}
-        />
-      )}
-
-      {animateBingo && <BingoConfetti score={bingoScore} onDone={() => setAnimateBingo(false)} />}
+      {bagModal}
+      {settingsModal}
+      {analyzerModal}
+      {forfeitModal}
+      {bingoOverlay}
     </div>
   );
 }

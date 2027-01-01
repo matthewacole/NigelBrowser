@@ -12,6 +12,7 @@ import {
 } from '../../types/Player';
 import { CharacterTile } from '../CharacterTile/CharacterTile';
 import { NigelLogo } from '../NigelLogo/NigelLogo';
+import { getLastMoveInfo } from '../../utils/lastMove';
 
 interface GameSimulatorProps {
   onBack: () => void;
@@ -175,6 +176,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
 
   const currentState = runnerRef.current?.currentState;
   const game = currentState?.game;
+  const lastMoveInfo = game ? getLastMoveInfo(game) : null;
   const isRunning = phase === 'running' || phase === 'paused';
 
   if (phase === 'config') {
@@ -294,6 +296,7 @@ export function GameSimulator({ onBack }: GameSimulatorProps) {
               rackTiles={[]}
               onRecallTiles={() => {}}
               readOnly
+              lastMove={lastMoveInfo}
             />
           </div>
 
